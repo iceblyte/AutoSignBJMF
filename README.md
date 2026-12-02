@@ -1,492 +1,368 @@
-# 班级魔方多人GPS自动签到
+<div align="center">
 
-- Thanks To [JasonYANG170/AutoCheckBJMF](https://github.com/JasonYANG170/AutoCheckBJMF) ，根据自己学校的签到进行了简化
-- 仅根据自己学校的班级魔方需求更改简化代码,其他功能请到项目[AutoCheckBJMF](https://github.com/JasonYANG170/AutoCheckBJMF)项目查看其他内容
-- 可配置多人签到
-- 可配置QQ/WX通知签到情况
-- 上游 [emocat17/AutoSignBJMF](https://github.com/emocat17/AutoSignBJMF) 已于 2026.09.01 停止维护，本仓库在此基础上继续维护
-- 如果你觉得好用,`Please Star`orz
-  ![网页端展示](doc/img0.jpg)
+<img src="doc/app/logo.png" width="88" alt="班级魔方自动签到">
 
-> 上游原作者的学校签到方式已变更，签到逻辑因此不再更新；本仓库保留了 GPS 签到这条仍然可用的路径，
-> 并补齐了「到点一定能跑」的三种运行方式。
+# 班级魔方自动签到
 
-## 三种运行方式
+**Windows 桌面端 · 微信扫码登录 · 到点自动签到 · 关窗继续跑**
 
-| 方式 | 适合谁 | 特点 |
-| --- | --- | --- |
-| [桌面版 exe](#方式零桌面版-exe最省事) | 只想双击运行的人 | 图形界面选时间、选坐标，关窗口缩到托盘继续跑 |
-| [GitHub Actions](#方式一github-actions免服务器) | 不想养机器的人 | 零成本，但官方文档明确说明 `schedule` 事件在高负载时段会被延迟，定时不保证准点 |
-| [本地常驻](#方式二本地常驻到自己电脑上跑) | 白天电脑常开的学生 | 用系统本地时间触发，到点即跑，不受 Actions 排队影响 |
-| [服务器部署](#方式三服务器部署docker-或-systemd) | 有 VPS /  NAS 的人 | 24 小时在线，最稳定 |
+[![release](https://img.shields.io/github/v/release/iceblyte/AutoSignBJMF?color=2f6feb&label=release)](https://github.com/iceblyte/AutoSignBJMF/releases)
+[![platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-2f6feb)](#系统要求)
+[![rust](https://img.shields.io/badge/Rust-GPUI-000?logo=rust&logoColor=white)](rust/)
+[![license](https://img.shields.io/badge/license-MIT-0d9488)](LICENSE)
 
-四种方式最终执行的都是同一套签到逻辑（`utils/runner.py` → `utils/attendance.py`），只是触发器不同。
+一个单文件 exe，双击就能用：扫码登录、在地图上点一下位置、设好时间点，剩下的交给托盘。
 
-## 方式零：桌面版 exe（最省事）
+</div>
 
-双击 `AutoSignBJMF.exe` 打开窗口：
+![主界面](doc/app/main-light.png)
 
-1. 「扫码添加 / 更新」用微信扫码，自动填入 Cookie、姓名、班级（支持多个账号）
-2. 「打开高德坐标拾取器」→ 浏览器打开 <https://lbs.amap.com/tools/picker>，选好位置复制坐标，粘回弹窗
-3. 「每天执行时间」里加多个时间点（如 07:30、21:31），可配失败重试次数与间隔
-4. 点「启动后台运行」，关掉窗口就缩到右下角托盘，签到继续
+> 本文所有截图都来自**虚构的演示数据**（姓名、班级、坐标、推送 Key 均为示例值），与任何真实账号无关。
 
-数据放在哪：
+---
 
-| 形态 | 数据位置 |
+## 这个项目解决什么问题
+
+班级魔方的定位签到要求「在指定时间、指定地点」提交一次带经纬度的表单。人不在电脑前、或者只是懒得准点守着，就会漏签。
+
+这个 exe 把这件事变成三件小事：
+
+1. **扫一次码** —— 拿到登录凭证，不用抓包、不用手抄 Cookie；
+2. **点一次地图** —— 坐标从高德拾取器粘回来；
+3. **设几个时间点** —— 到点自动提交，失败自动重试。
+
+关掉窗口它缩进托盘继续跑，开机自启，一个进程、一份配置、一个单文件。
+
+> 上游 [emocat17/AutoSignBJMF](https://github.com/emocat17/AutoSignBJMF) 已于 2026.09.01 停止维护；本仓库接手后把桌面端重写成了 Rust（GPUI）。签到逻辑本身没有变——仍然是纯 HTTP 请求加 HTML 解析，不注入脚本、不改协议。上游学校的签到方式后来变了，**这里只维护 GPS 定位签到这一条路径**，其他签到类型请参考 [JasonYANG170/AutoCheckBJMF](https://github.com/JasonYANG170/AutoCheckBJMF)。
+
+---
+
+## 特性
+
+| 能力 | 说明 |
 | --- | --- |
-| 绿色版（exe 同级有 `data/`） | 就近写 `data/`，整个目录可以拷到 U 盘 |
-| 单文件版（只有 exe） | `C:\Users\<用户名>\AutoSignBJMF\` |
+| **单文件** | 约 14 MB，静态 CRT，不依赖 Python / VC++ 运行库，解压即用 |
+| **多账号** | 侧栏列表管理，每个账号独立 Cookie、坐标、通知渠道、暂停状态 |
+| **扫码添加** | 微信扫码一次拿全 Cookie 与班级，凭证过期时状态直接标「需重新登录」 |
+| **地图拾取** | 内置「拾取」按钮跳转高德坐标拾取器，粘回经纬度即可 |
+| **多时间点** | 一天可设多个时间，点选式（5 分钟一档）+ 快捷时间，按本机时间触发 |
+| **失败重试** | 1–10 次、间隔 1–60 分钟；只重跑失败的账号，已签成的不重复提交 |
+| **通知** | Server 酱（微信）、Qmsg 酱（QQ）按账号配置，可单独开关，一轮结束发汇总 |
+| **托盘常驻** | 关窗 = 销毁窗口，内存从 ~17 MB 掉到 ~4 MB，签到继续 |
+| **开机自启** | 写 HKCU 启动项，`--tray` 静默启动，不闪窗口、不初始化显卡 |
+| **单实例** | 重复双击不会起第二份，只会把已在运行的窗口唤到前台 |
+| **主题** | 浅色 / 深色 / 跟随系统，与 Web 端同一套设计令牌 |
+| **日志** | 界面最近 200 行 + 按天落盘 + 保留天数 + 一键复制 / 清空 / 打开目录 |
+| **导入导出** | 导出配置（含账号，不含日志）；导入兼容裸 `data.json`，可从 Python 版直接迁移 |
 
-里面是 `data.json`（账号/Cookie/坐标）、`settings.json`（时间点）、`logs/`（运行日志）。
+---
 
-源码直接运行（开发用）：
+## 快速开始
 
-```bash
-uv pip install -r requirements-desktop.txt
-python desktop/main.py
+### 1. 下载
+
+到 [Releases](https://github.com/iceblyte/AutoSignBJMF/releases) 拿最新的包，两个文件内容一样，只是数据位置不同：
+
+| 文件 | 适合 | 数据放在 |
+| --- | --- | --- |
+| `AutoSignBJMF-portable-v1.2.0.zip` | **推荐**。解压到任意目录（U 盘也行），配置跟着文件夹走 | exe 同级 `data\` |
+| `AutoSignBJMF-v1.2.0.exe` | 只想放一个文件在桌面 | `C:\Users\<用户名>\AutoSignBJMF\` |
+
+判断规则很简单：**exe 旁边有没有 `data\` 目录**。有就是便携模式，没有就写用户目录。
+
+### 系统要求
+
+- Windows 10 / 11，x64
+- 无需安装 Python、无需 VC++ 运行库（release 产物是静态 CRT，只依赖系统 DLL）
+- 首次运行如果被 SmartScreen 拦下，是因为**没有代码签名**：`更多信息` → `仍要运行`，或自行从源码构建
+
+### 2. 第一次打开：三步
+
+空状态下界面会直接给你三步引导：
+
+![第一次打开](doc/app/empty.png)
+
+| 步骤 | 做什么 | 说明 |
+| --- | --- | --- |
+| ① 扫码登录 | 点「＋ 添加账号」→ 微信扫码 | 不用抓包，扫完自动填 Cookie、姓名、班级 |
+| ② 地点与时间 | 点「拾取」打开高德坐标拾取器，粘回经纬度；点「＋ 添加」设时间点 | 可加多个账号、多个时间点 |
+| ③ 交给后台 | 点「保存」，然后直接关窗口 | 缩到托盘继续跑，失败按设定重试 |
+
+也可以从旧版直接搬家：设置 → 数据 → **导入配置**，选旧的 `data.json` 即可（裸 `data.json` 与导出的打包格式都认）。
+
+### 3. 让它一直在后台
+
+- **关闭窗口**默认 = 最小化到托盘，调度不停（可在设置里改成「直接退出」）；
+- **开机自启**在设置 → 常规里打开，登录 Windows 后静默进托盘；
+- 托盘图标左键单击 / 双击打开窗口，右键是菜单：
+
+```
+打开主窗口
+立即签到全部
+暂停全部 / 恢复全部
+开机自启（已开启 / 已关闭）
+设置
+退出
 ```
 
-打包（需要 `pyinstaller`）：
+> Windows 11 默认把新图标收进「隐藏的图标」里。想让它常驻任务栏，到 `设置 → 个性化 → 任务栏 → 其他系统托盘图标` 里打开本程序。
 
-```powershell
-uv pip install -r requirements-desktop.txt pyinstaller
-powershell -ExecutionPolicy Bypass -File build\build.ps1
+---
 
-# 只出 exe，不压缩
-powershell -ExecutionPolicy Bypass -File build\build.ps1 -SkipZip
+## 界面导览
+
+### 主界面
+
+左边是账号列表（状态、班级、下次执行时间），中间是当前账号的位置、通知、时间点与重试，下面是可滚动的运行日志，底部状态栏常驻「下次执行还剩多久」。
+
+- 右上「**立即签到**」跑一轮（也可以 `Ctrl + Enter`）；
+- 「**暂停此账号**」只停当前账号，侧栏底部「**全部账号 · 暂停**」一键停全部；
+- 日志右上角三件套：**复制**（写进剪贴板，中文不乱码）/ **清空** / **打开目录**。
+
+### 时间点
+
+![添加执行时间](doc/app/time-picker.png)
+
+点「＋ 添加」弹出选择面板：快捷时间（07:30 / 12:00 / 21:30 / 当前时间）+ 时、分两列点选，分钟 5 分钟一档。已经存在的时间会被拦下并置灰「添加」，不会存进重复项。
+
+### 设置
+
+**常规**：开机自启、关窗行为、单实例说明、主题。
+
+![设置 · 常规](doc/app/settings-general.png)
+
+**数据**：数据目录（可一键打开）、日志行数与文件数、保留天数、导出 / 导入配置。
+
+![设置 · 数据](doc/app/settings-data.png)
+
+设置都是**即时保存**的，没有「确定 / 应用」那一套；左侧导航第三项「关于」里是版本号与许可证。
+
+### 深色主题
+
+![深色主题](doc/app/main-dark.png)
+
+「跟随系统」会读 Windows 的浅色 / 深色设置，手动切换后立即生效，选择会落盘。
+
+---
+
+## 它怎么工作
+
+```mermaid
+flowchart LR
+    A[托盘常驻进程] -->|到点 / 立即签到| B[调度器<br/>时间点 · 重试 · 暂停]
+    B --> C[单轮编排<br/>runner]
+    C --> D[站点交互<br/>探测签到项 · 提交坐标]
+    D --> E[班级魔方]
+    D --> F{结果判定}
+    F -->|失败且值得重试| B
+    F --> G[通知<br/>Server 酱 / Qmsg 酱]
+    F --> H[日志 + 界面状态]
 ```
 
-产物：
+- **时间点**：按本机时间算下一次触发，跨零点自动顺延；
+- **重试**：只有「接口真出错」才重试，Cookie 失效（跳过）不浪费次数，已签成的账号不会被重复提交；
+- **签到**：先探测 `punchs` / `daka` 两类签到项，再按账号坐标提交表单，最后按页面标题与横幅判定六种状态（签到成功 / 已签到 / 签到未开始 / 无进行中签到 / 出错 / 跳过）；
+- **通知**：一轮结束后按渠道汇总，可单独关闭某个渠道（关闭不删 Key）。
 
-- `dist\AutoSignBJMF.exe` —— 单文件版
-- `dist\AutoSignBJMF\` —— 绿色版目录（含 `data\`）
-- `dist\AutoSignBJMF-便携版.zip` —— 干净的压缩包，**不含任何 Cookie 配置**，可直接分发
-
-打包后自检：
-
-```powershell
-.\dist\AutoSignBJMF.exe --self-check   # 检查依赖与数据目录，结果写到 selfcheck.txt
-.\dist\AutoSignBJMF.exe --smoke        # 建一次隐藏窗口再销毁，验证 tkinter/托盘是否齐全
-```
-
-## 代码结构
+Rust 侧分三层，`core` 全是纯逻辑、没有 UI，可以直接单测：
 
 ```
-AutoSignBJMF/
-├── BJMF.py                     # 命令行入口（薄壳，逻辑在 utils/runner.py）
-├── signin_loop.py              # 本地/服务器常驻脚本，按时间点每天定时执行 BJMF.py
-├── auto_add_user.py            # 自动添加用户工具，通过微信扫码获取用户信息并写入 data.json
-├── desktop/                    # 桌面版（tkinter + 托盘 + 内置调度）
-│   ├── main.py                 # 入口，含 --self-check / --smoke 自检
-│   ├── app.py                  # 主窗口
-│   ├── qr_dialog.py            # 扫码登录窗口
-│   ├── qr_client.py            # 二维码获取 / 轮询 / 换 Cookie
-│   ├── scheduler.py            # 后台调度（失败重试、暂停恢复）
-│   ├── settings.py             # settings.json 读写
-│   ├── paths.py                # 绿色版 / 用户目录的路径判定
-│   ├── tray.py                 # 系统托盘
-│   └── autostart.py            # 开机自启（HKCU Run）
-├── build/                      # PyInstaller 打包脚本与图标生成
-├── requirements.txt            # 命令行版依赖
-├── requirements-desktop.txt    # 桌面版依赖（额外 pystray）
-├── requirements-dev.txt        # 开发/测试依赖
-├── .env                        # (可选) 环境变量配置文件，用于配置公共参数
-├── .github/workflows/
-│   └── auto-signin.yml         # GitHub Actions 定时签到
-├── deploy/
-│   ├── register-windows-task.ps1   # Windows 计划任务注册脚本
-│   └── signin-loop.service         # Linux systemd 常驻单元
-├── tests/                      # pytest 单元测试（全程 mock，不会触发真实签到）
-├── utils/                      # 工具模块目录
-│   ├── __init__.py             # 模块初始化文件
-│   ├── runner.py               # 单次签到流程（命令行与桌面端共用）
-│   ├── timepoints.py           # 时间点解析与下次触发时间
-│   ├── config_manager.py       # 配置文件管理模块
-│   ├── user_info.py            # 用户信息获取模块
-│   ├── notification.py         # 通知发送模块
-│   └── attendance.py           # 签到任务执行模块
-└── web_signin/                 # Flask + APScheduler 的 Web 管理端
+rust/
+├── core/     签到流程、配置读写、时间点、调度、通知、扫码（无 UI，104 个测试）
+├── cli/      bjmf-rs：与 Python 版对拍的命令行入口
+└── app/      GPUI 桌面端：窗口、托盘、设置、弹窗（68 个测试）
 ```
 
-### 各模块职责
+---
 
-- **BJMF.py**: 命令行入口，读取 `data.json` 并调用 `utils.runner.run_once`
-- **desktop/**: 桌面版，签到时同样调用 `run_once`，只是触发器换成了界面里的时间点
-- **signin_loop.py**: 常驻调度，睡眠到设定时间点再调用 `BJMF.py`
-- **auto_add_user.py**: 自动添加用户工具，通过微信扫码自动获取 Cookie 和班级信息并写入 `data.json`；支持读取 `.env` 公共配置
-- **config_manager.py**: 处理配置文件的读取和保存
-- **user_info.py**: 获取用户信息和班级信息
-- **notification.py**: 处理QQ和微信消息发送
-- **attendance.py**: 执行签到任务的核心逻辑
+## 数据放在哪
 
-## 功能
+| 形态 | 数据目录 |
+| --- | --- |
+| 便携版（exe 同级有 `data\`） | `<exe 所在目录>\data\` |
+| 单文件版（没有 `data\`） | `C:\Users\<用户名>\AutoSignBJMF\` |
+| 环境变量 `AUTOSIGN_DATA_DIR` | 强制指定（做演示、跑测试用） |
 
-- 自动从指定课程中获取签到项（同时探测 `punchs` 与 `daka` 两类模块）
-- 通过模拟表单提交，实现自动签到
-- 签到成功后,发送QQ/WX消息通知(可选配,可以不用配置)
-- 支持通过微信扫码快速添加用户
-- 支持 `.env` 配置公共参数，简化多人配置
+目录里就这几样东西：
 
-## 更新说明
-
-- 2026.11.09
-  - 新增桌面版 `desktop/`：tkinter 窗口 + 系统托盘，多账号管理、内置微信扫码登录、
-    一键打开高德坐标拾取器、每天多个时间点、失败自动重试、关窗缩到托盘继续跑
-  - 抽出 `utils/runner.py`（单次签到流程）与 `utils/timepoints.py`（时间点计算），
-    命令行、常驻脚本、桌面端、Web 端共用同一套逻辑；`BJMF.py` 变为薄壳
-  - 新增 `build/build.ps1`：PyInstaller 一键打包，产出单文件 exe、绿色版目录与
-    便携版 zip（zip 内不含任何 Cookie 配置，可安全分发）
-  - 数据目录双模式：exe 同级有 `data/` 时走绿色版，否则写到 `%USERPROFILE%\AutoSignBJMF`
-  - 新增 `--self-check` / `--smoke` 两个自检开关，方便验证打包产物
-  - 测试增加到 181 个，覆盖 runner、时间点、桌面端配置/调度/扫码/窗口构建
-
-- 2026.11.06
-  - 修复: `SQLAlchemy==2.0.29` 在 Python 3.13 下导入即崩（`AssertionError: ...directly inherits TypingOnly...`），
-    升级到 `2.0.36`；此前 3.13 用户不仅 Web 端起不来，`pytest` 也会在收集阶段直接报错
-  - 修复: `/api/admin/*` 恢复管理员鉴权（`X-Admin-Token`），此前 `_require_admin` 恒放行，
-    只要端口可达任何人都能删任务；`/manage` 增加 Key 初始化 / 登录遮罩
-  - 修复: 管理端日志时间按北京时间展示（此前用 UTC，比实际早 8 小时）
-  - 修复: `punchs`/`daka` 两个列表页都请求失败时引用未绑定的 `response`，真实网络原因被 `NameError` 掩盖
-  - 修复: `auto_add_user.py` 的 `data.json` 改为脚本同级（此前跟随 CWD），并给打印输出里的 Cookie / 推送 Key 打码
-  - 新增: `tests/test_web_api.py`（29 个用例）覆盖全部 Flask 接口与鉴权分支；`tests/test_auto_add_user.py`
-  - 脱敏: `doc/img0.jpg` 的示例经纬度、`doc/img5.jpg` 的班级 ID 已打码
-  - 忽略: `login_qrcode.png`、`web_signin/debug_qr.html` 加入 `.gitignore`
-
-- 2026.11.05
-  - 新增 `signin_loop.py`：本地/服务器常驻定时，不依赖终端保持打开
-  - 新增 `deploy/`：Windows 计划任务注册脚本、Linux systemd 单元
-  - 新增 `tests/`：124 个 pytest 用例覆盖签到后端，全程 mock 不发真实请求
-  - 新增 GitHub Actions 自动签到（可用，但注意官方延迟说明）
-  - 修复: 以 `python web_signin/run.py` 启动时，Web 版定时任务因项目根不在 `sys.path` 上而必然失败
-  - 修复: 登录态 Cookie 名随学校变化，改为按 `remember_student_` 前缀提取；提取不到时整串发送，`PHPSESSID` 会话不再直接报错
-  - 修复: 汇总通知缺少超时，可能拖挂定时任务
-  - 合并上游 `emocat17/AutoSignBJMF` 的签到检测逻辑重构
-  - 统一依赖：`requests` 版本冲突、移除未使用的 `DateTime` 与 `bs4` 占位包
-  - 补充 MIT 许可证
-
-
-- 2026.01.10
-  - `auto_add_user.py` 优化: 支持通过 `.env` 文件配置公共参数(经纬度、通知Key等)，简化配置流程
-  - `auto_add_user.py` 优化: 增加二维码自动清理机制，避免垃圾文件堆积及文件占用问题
-  - `utils/attendance.py` 修复: 优化签到状态检测逻辑，增加对"已签到"状态的HTML解析，解决正则匹配失败导致的误报问题
-
-- 2025.12.15
-  - 更新 `utils/attendance.py` ,改用 requests.Session()防止获取签到项失败问题；同时增加了对 response.url 的检测
-
-- 2025.12.04 v2版本
-  - 新增 `auto_add_user.py` 工具，实现微信扫码自动获取用户信息并写入配置文件data.json
-  - 简化了用户添加流程，无需手动获取Cookie和班级ID
-
-## 环境准备
-
-需要 **Python 3.10 及以上**（代码使用了 `str | None` 语法）。
-
-> Python 3.13 用户注意：Web 管理端依赖的 SQLAlchemy 必须 **≥ 2.0.32**（2.0.31 起初步支持 3.13，
-> 2.0.32 才完整支持）。仓库已钉 `SQLAlchemy==2.0.36`；若你手工降到 2.0.29，`import app` 会直接抛
-> `AssertionError: ...directly inherits TypingOnly...`，Web 端和调度器测试都跑不起来。
-
-```bash
-git clone https://github.com/iceblyte/AutoSignBJMF.git
-cd AutoSignBJMF
-
-# 建议用虚拟环境
-python -m venv .venv
-# Windows
-.venv\Scripts\activate
-# Linux / macOS
-source .venv/bin/activate
-
-# 命令行版依赖
-pip install -r requirements.txt
+```
+data\
+├── data.json     账号：姓名、班级、经纬度、Cookie、通知 Key
+├── settings.json 本机设置：时间点、重试、主题、关窗行为、日志保留
+└── logs\
+    └── app-YYYY-MM-DD.log   按天切分的运行日志
 ```
 
-## 配置指南
-
-### 方法一：自动添加用户 (推荐)
-
-最简单的方法，无需手动抓包或查找 Cookie。
-
-1. **(可选) 配置公共参数**：
-   在项目根目录下创建 `.env` 文件（可从 `.env.example` 复制），填入经纬度等公共信息。
-   ```properties
-   # 是否启用公共配置 (True/False)
-   ENABLE_COMMON_CONFIG=True
-
-   # 公共配置参数
-   COMMON_LAT=xxxxxx  # 纬度
-   COMMON_LNG=xxxxxx  # 经度
-   COMMON_ACC=30      # 精度
-   COMMON_QMSG_KEY=   # Qmsg推送Key(可选)
-   COMMON_WX_KEY=     # Server酱推送Key(可选)
-   ```
-
-2. **运行自动工具**：
-   ```bash
-   python auto_add_user.py
-   ```
-
-3. **扫码登录**：
-   使用微信扫描弹出的二维码，程序会自动获取 Cookie 和班级信息并保存到 `data.json`。
-
-### 方法二：手动配置 (高级)
-
-如果你需要手动配置 `data.json`，可以按照以下步骤获取参数。
-
-#### 1. data.json 格式
-
-从 `data.json.example` 复制一份改名为 `data.json`：
+`data.json` 的字段（全部是可选的，缺字段按默认值处理，未知字段原样保留）：
 
 ```json
 {
-    "students": [
-        {
-            "name": "用户备注",
-            "class": "123456",
-            "lat": "30.123456",
-            "lng": "120.123456",
-            "acc": "30",
-            "cookie": "从浏览器获取的Cookie字符串",
-            "QmsgKEY": "",
-            "WXKey": ""
-        }
-    ]
+  "students": [
+    {
+      "name": "用户备注",
+      "class": "班级ID",
+      "lat": "纬度",
+      "lng": "经度",
+      "acc": "30",
+      "cookie": "登录 Cookie",
+      "QmsgKEY": "QQ 推送 Key（可留空）",
+      "WXKey": "微信推送 Key（可留空）"
+    }
+  ]
 }
 ```
 
-> `WXKey` / `QmsgKEY` 写在每个学生对象里；留空则该学生不发通知。
-
-#### 2. 参数获取说明
-
-- **Cookie 获取方法 (PC端浏览器)**：
-  1. 电脑微信登录并打开签到页面：`http://g8n.cn/student/login?ref=%2Fstudent`
-  2. 按 `F12` 打开开发者工具，切换到 **网络 (Network)** 标签。
-  3. 刷新页面，在左侧请求列表中找到第一个请求（通常是数字或 student）。
-  4. 点击该请求，在右侧 **标头 (Headers)** -> **请求标头 (Request Headers)** 中找到 `Cookie`。
-  5. 复制 `Cookie:` 后面的所有内容（通常以 `PHPSESSID=...` 或 `remember_student_...` 开头）。
-  
-  ![浏览器查看Cookie](doc/img5.jpg)
-
-- **Class (班级ID)**：
-  - 在上述浏览器页面的网址栏中，可以看到类似 `course/123456` 的内容，`123456` 即为班级ID。
-  - 或者在页面中查看。
-  ![浏览器查看班级码](doc/img4.jpg)
-
-- **经纬度 (Lat/Lng)**：
-  - 使用 [高德地图坐标拾取器](https://lbs.amap.com/tools/picker) 获取。
-
-- **推送 Key (可选)**：
-  - **Qmsg酱**: [官网](https://qmsg.zendee.cn/) 注册获取 Key。
-  - **Server酱**: [官网](https://sct.ftqq.com/) 扫码获取 Key。
-
-## 手动执行一次签到
-
-```bash
-python BJMF.py
-```
-
-无论用哪种自动方式，都建议先手动跑一次确认配置无误。
+**迁移**：整个 `data\` 目录拷走就是完整搬家；只想搬账号就用「导出配置 / 导入配置」。两版（Rust / Python）共用同一份 `data.json`，可以互相读。
 
 ---
 
-## 方式一：GitHub Actions（免服务器）
+## 命令行：`bjmf-rs`
 
-仓库已内置 [`.github/workflows/auto-signin.yml`](.github/workflows/auto-signin.yml)，每天定时执行一次签到，失败后每隔 10 分钟重试，最多 3 次。
-
-### 配置步骤
-
-1. **把 `data.json` 的内容存成 Secret**
-   仓库页面 → `Settings` → `Secrets and variables` → `Actions` → `New repository secret`
-   - Name: `DATA_JSON`
-   - Secret: 粘贴 `data.json` 的**完整 JSON 文本**
-
-2. **启用 workflow**
-   仓库页面 → `Actions` → 顶部若出现 "This workflow is disabled" 提示 → `Enable workflows`。
-   （仓库转公开、或长期没有运行记录时，GitHub 会把定时 workflow 置为 `disabled_manually` / `inactive`，必须手动启用，否则 cron 不会跑。）
-
-3. **验证**
-   `Actions` → `自动签到` → `Run workflow` 手动触发一次，看日志里是否签到成功。
-
-4. **Cookie 过期后更新 Secret**
-   登录态过期时日志里的用户姓名会显示 `未找到`，签到会直接跳过。重新扫码生成新的 `data.json` 后覆盖 Secret 即可：
-
-   ```bash
-   python auto_add_user.py                                    # 重新扫码，写入 data.json
-   gh secret set DATA_JSON --repo <你的用户名>/<仓库名> < data.json
-   ```
-
-### 关于定时时间
-
-```yaml
-schedule:
-  - cron: '31 13 * * *'   # UTC 13:31 = 北京时间 21:31
-```
-
-cron 用的是 **UTC**，不是本地时间。北京时间换算成 UTC 要减 8 小时。
-
-> ⚠️ **定时不保证准点。** GitHub 官方文档明确说明 `schedule` 事件在执行高峰期会被延迟，
-> 且最短间隔为 5 分钟、同一账户的定时任务过多时还可能被丢弃。
-> 实测延迟可能从几分钟到几小时——如果你学校的签到窗口很短，请改用下面两种常驻方式。
-
-## 方式二：本地常驻（自己电脑上跑）
-
-`signin_loop.py` 是一个纯标准库的常驻进程：按**系统本地时间**睡眠到点，再调用 `BJMF.py`，跑完继续等下一个点。
+`rust/cli` 是个对拍工具，用来证明 Rust 版与 Python 版行为一致，也方便在服务器上跑一次：
 
 ```bash
-# 先验证一次配置（立即执行一次后退出）
-python signin_loop.py --once
-
-# 常驻：每天 07:30 和 21:31 执行
-python signin_loop.py --times 07:30,21:31
+cd rust
+cargo run -p bjmf-cli -- --check     # 只读：打印账号、时间点、下次执行时间
+cargo run -p bjmf-cli -- --plan      # 只读：打印下一次执行的时间（给脚本用）
+cargo run -p bjmf-cli -- --once      # 真跑一轮，退出码与 Python 版一致
+cargo run -p bjmf-cli -- --once -c /path/to/data.json
 ```
 
-关掉终端进程就没了，所以配一个登录自启：
-
-```powershell
-# 需要管理员权限，注册一次即可（会隐藏控制台窗口）
-.\deploy\register-windows-task.ps1 -Times 07:30,21:31
-
-# 只想用 Web 管理端常驻
-.\deploy\register-windows-task.ps1 -Mode web
-
-# 先看看会注册什么，不改系统
-.\deploy\register-windows-task.ps1 -DryRun
-
-# 卸载
-.\deploy\register-windows-task.ps1 -Uninstall
-```
-
-查看与手动触发：
-
-```powershell
-Get-ScheduledTask -TaskName BJMF-AutoSignIn
-Start-ScheduledTask -TaskName BJMF-AutoSignIn
-```
-
-## 方式三：服务器部署（Docker 或 systemd）
-
-### Docker（Web 管理端 + 内置调度）
-
-`web_signin/` 自带 APScheduler，进程常驻即可每天按点执行，任务配置存在 SQLite 里。
-
-```bash
-# 用 compose 起（推荐）
-docker compose up -d
-
-# 或手动构建
-docker build -t bjmf-web -f web_signin/Dockerfile .
-docker run -d --name bjmf-web -p 9988:9988 --restart unless-stopped bjmf-web
-```
-
-访问 `http://服务器IP:9988` 扫码配置任务，时间点精确到秒，按 `Asia/Shanghai` 解释。
-
-> 注意：容器重建会丢失数据库，请把 `./web_signin/db` 留在宿主机（compose 已挂载）。
-> 安全提示：用户侧接口（`/api/qr`、`/api/tasks`、`/api/user/config`）**不做鉴权**，能访问端口的人即可提交和读取含 Cookie 的任务；
-> `/api/admin/*` 需要管理员 Key（首次访问 `/manage` 会引导你设置，数据库只存 SHA-256 哈希）。
-> 因此本地运行时默认只监听 `127.0.0.1`，需要对外服务时再显式设置 `WEB_SIGNIN_HOST=0.0.0.0`
->（Docker 镜像内已设置），并自行加一层反向代理鉴权或防火墙限制。
-
-
-### systemd（命令行常驻）
-
-```bash
-sudo cp deploy/signin-loop.service /etc/systemd/system/
-# 按实际路径修改 WorkingDirectory / ExecStart
-sudo systemctl daemon-reload
-sudo systemctl enable --now signin-loop
-
-# 看日志
-journalctl -u signin-loop -f
-```
+退出码：`0` = 至少一个账号不是硬失败（或没有账号），`1` = 全部硬失败，`2` = 参数错误。
 
 ---
 
-## web_signin Web 管理端
+## 其他运行形态（Python 版）
 
-`web_signin/` 提供了一个基于 **Flask + APScheduler** 的 Web 管理界面，用于在浏览器中扫码添加用户、配置多个时间点和查看签到日志。
+仓库里仍保留着早期那套 Python 实现，共用同一份 `data.json`，适合没有 Windows 桌面、或者想跑在服务器上的场景：
 
-### 本地直接运行
-
-1. 安装 Web 版依赖（在项目根目录执行）：
-   ```bash
-   pip install -r web_signin/requirements.txt
-   ```
-2. （可选）复制配置模板：
-   ```bash
-   cd web_signin
-   copy config.json.example config.json  # Windows
-   # 或
-   cp config.json.example config.json    # Linux / macOS
-   ```
-   如需自定义端口，可在 `config.json` 中填写 `"port": 9988`，或通过环境变量 `WEB_SIGNIN_PORT` 覆盖。
-3. 启动 Web 服务：
-   ```bash
-   python web_signin/run.py
-   ```
-4. 在浏览器访问 `http://127.0.0.1:9988`。若修改了端口，请替换 `9988`。
-
-### 两个页面
-
-| 路径 | 用途 | 鉴权 |
+| 形态 | 入口 | 适合 |
 | --- | --- | --- |
-| `/` | 扫码添加用户、提交签到任务、查看自己的日志 | 无（靠扫码 token 定位到本人数据） |
-| `/manage` | 查看 / 筛选 / 修改 / 删除所有任务与日志 | 管理员 Key |
-
-首次打开 `/manage` 会提示「初始化管理员 Key」：设一个密码即可，随后自动登录，Key 只保存 SHA-256 哈希到 `web_signin/db/`。
-之后每次打开都用这个 Key 登录，登录得到的 token 只存在当前标签页的 `sessionStorage`，关掉即失效。
-
-也可以不用页面，直接走命令行：
+| 命令行单次 | `python BJMF.py` | 手动验证 / 配合自己的定时器 |
+| 本地常驻 | `python signin_loop.py --times 07:30,21:31` | 白天电脑常开，按本机时间触发 |
+| Web 管理端 | `python web_signin/run.py` → `http://127.0.0.1:9988` | 浏览器里扫码建任务、看日志；`/manage` 需要管理员 Key |
+| GitHub Actions | `.github/workflows/auto-signin.yml` | 零成本，但官方 `schedule` 高峰会延迟，**不保证准点** |
+| Docker / systemd | `docker compose up -d`、`deploy/signin-loop.service` | 有 VPS / NAS，7×24 在线 |
 
 ```bash
-# 首次初始化（只能调一次）
-curl -X POST http://127.0.0.1:9988/api/admin/init \
-  -H "Content-Type: application/json" -d '{"key":"你的管理员密码"}'
-
-# 登录拿 token（默认 24 小时有效）
-curl -X POST http://127.0.0.1:9988/api/admin/login \
-  -H "Content-Type: application/json" -d '{"key":"你的管理员密码"}'
-
-# 之后每个 /api/admin/* 请求带上 token
-curl -H "X-Admin-Token: <token>" http://127.0.0.1:9988/api/admin/tasks
+pip install -r requirements.txt
+python BJMF.py                       # 先手动跑一次确认配置
+python signin_loop.py --times 07:30  # 常驻
 ```
 
-> 忘了 Key 就删掉 `web_signin/db/web_signin.db` 里的 `settings` 记录（或整个库文件）重新初始化——
-> 注意这会一并删掉任务与日志，删之前先备份。
+Python 版依赖 `requests` + `BeautifulSoup`，测试全程 mock、不会发出真实请求（`pytest`）。完整的配置抓取、Actions Secret 配置、Docker / systemd 部署、Web 管理端鉴权说明都在 **[doc/python-legacy.md](doc/python-legacy.md)**。
 
-## 开发：跑测试
+> 桌面端已经覆盖了 Python 版的所有日常用法，新用户直接用 exe 即可；Python 版留在这里是为了「能在 Linux 服务器上跑」这件事。
 
-测试全程使用 mock，**不会发出真实网络请求，也不会产生真实签到**，可以放心反复运行。
+---
+
+## 从源码构建
+
+### 桌面端（Rust / GPUI）
+
+需要 rustup 的 MSVC 目标与 LLVM 的 `clang-cl` / `lld-link`，以及 MSVC CRT + Windows SDK 的头和库：
 
 ```bash
-pip install -r requirements-dev.txt
-pytest
+scoop install llvm
+rustup toolchain install stable-x86_64-pc-windows-msvc
+rustup default stable-x86_64-pc-windows-msvc
+cargo install cargo-xwin --locked
+XWIN_CACHE_DIR='D:\Tools\xwin-cache' cargo xwin cache xwin   # 拉 CRT + SDK
 ```
 
-覆盖范围：`attendance` 的六种状态分支与多模块探测、`user_info` 的 Cookie 提取与页面解析、`notification` 的消息格式与超时、`config_manager` 的读写、`runner` 的退出码与班级回填、`signin_loop` 的时间计算、`web_signin` 调度器的时区与日志状态映射、全部 Flask 接口（任务创建/查询/日志、用户配置、管理员初始化/登录/token 鉴权/改删）、`auto_add_user` 的配置路径与日志脱敏，以及桌面端的数据目录判定、设置归一化、调度重试/暂停/跨点补跑、扫码 Cookie 提取和窗口构建冒烟。
+release 构建还需要 `fxc.exe`（GPUI 的 Windows 后端用它预编译着色器），设 `GPUI_FXC_PATH` 指过去即可；debug 构建不需要。取法与原理见 [rust/README.md](rust/README.md)。
 
-当前共 **181 个用例**，其中 `tests/test_web_api.py` 用 Flask `test_client` + 临时 SQLite 覆盖后端接口；`tests/test_desktop_*.py` 覆盖桌面端逻辑，唯一需要图形环境的是 `test_desktop_app.py`（无桌面会话时会自动跳过）。
+```bash
+cargo run -p bjmf-app                                    # 直接跑（用默认数据目录）
+AUTOSIGN_DATA_DIR=app/demo cargo run -p bjmf-app         # 用仓库自带的演示数据
+cargo run -p bjmf-app -- --tray                          # 只进托盘，不开窗
 
-## 文件与隐私说明
+powershell -File build\build-rust.ps1 -Release           # 出 exe + 便携 zip
+```
 
-- `data.json`、`.env`、`web_signin/config.json`、`web_signin/db/` 包含个人 Cookie、经纬度、推送 Key，
-  **已全部写入 `.gitignore`，不会被提交**，请自行保管。
-- 桌面版把同样的凭证写在 `data\data.json`（绿色版）或 `%USERPROFILE%\AutoSignBJMF\data.json`（单 exe），
-  这两个位置同样不在仓库里；`dist\AutoSignBJMF-便携版.zip` 是干净的，不含任何凭证，可以直接发给别人。
-- 签到失败时程序会在当前目录生成 `debug_html.txt`（页面快照，含真实姓名与班级 ID），同样已被忽略；
-  扫码登录失败时还可能生成 `web_signin/debug_qr.html`，`auto_add_user.py` 会生成 `login_qrcode.png`（含二维码票据），
-  这两个也已加入 `.gitignore`。**对外分享日志或截图前，请手动打码或删除其中的 Cookie、班级 ID、经纬度等隐私信息。**
-- `auto_add_user.py` 在终端回显配置时会对 Cookie 与推送 Key 打码，但**整段 stdout 仍可能含姓名与班级**，
-  贴日志到公开场合前请自行检查。
-- `doc/` 下的示例截图已对真实经纬度（`img0.jpg`）与班级 ID（`img5.jpg`）打码；
-  但 Git 历史中的旧版本仍是打码前的原图，彻底清除需要重写历史（`git filter-repo` + force push）。
+产物：`dist\release\AutoSignBJMF-v<版本>.exe` 与 `AutoSignBJMF-portable-v<版本>.zip`（包内不含任何账号数据）。版本号唯一来源是 `rust/Cargo.toml` 的 workspace version，脚本会核对 `app.rc` 的 `FILEVERSION`，不一致直接报错。
 
+### 测试
 
-## 注意事项
+```bash
+cd rust
+cargo test --workspace        # 172 passed（core 104 + app 68）
+```
 
-- 程序会自动检测并填充空的 class 字段。
-- 签到二维码/Cookie 具有时效性，如果签到失败（提示 Cookie 无效），请重新运行 `auto_add_user.py` 更新凭证。
-- 长时间没有运行（例如 Actions 被停用）后，务必先 `python BJMF.py` 手动验证一次 Cookie 是否还有效。
+签到相关的 HTTP 交互用 `httpmock` 打桩，**不会发出真实请求、不会产生真实签到**。
+
+---
+
+## 目录结构
+
+```
+AutoSignBJMF/
+├── rust/                          # 现在的桌面端（Rust）
+│   ├── core/                      #   签到、配置、时间点、调度、通知、扫码（无 UI）
+│   ├── cli/                       #   bjmf-rs：命令行对拍工具
+│   ├── app/                       #   GPUI 窗口、托盘、设置、弹窗
+│   ├── app/demo/                  #   演示数据（截图与本地调试用，全部虚构）
+│   └── README.md                  #   构建踩坑、内存实测、组件库用法
+├── build/                         # 打包脚本（build-rust.ps1 / build.ps1）与图标生成
+├── doc/
+│   ├── app/                       #   本文用到的界面截图
+│   └── python-legacy.md           #   Python 版的配置 / 部署 / 鉴权说明
+├── design/                        # 设计稿与原型（改 UI 先改这里）
+├── utils/                         # Python 版签到逻辑
+├── web_signin/                    # Python 版 Web 管理端（Flask + APScheduler）
+├── desktop/                       # Python 版桌面端（tkinter，历史实现）
+├── deploy/                        # Windows 计划任务脚本、systemd 单元
+├── .github/workflows/             # GitHub Actions 定时签到
+└── tests/                         # Python 版 pytest 用例
+```
+
+---
+
+## 常见问题
+
+**关掉窗口，还会签到吗？**
+默认会。关窗 = 销毁窗口 + 切到后台模式，进程和调度都还在，内存约 4 MB。只有把设置里的关窗行为改成「直接退出」，或者托盘菜单点「退出」，才会真正停。
+
+**托盘里找不到图标？**
+Win11 默认折叠新图标，见上面「让它一直在后台」里的路径把它打开。图标也可能被安全软件拦了，检查一下拦截记录。
+
+**账号显示「需重新登录」？**
+Cookie 过期了。这个状态下不会去提交签到（省一次无效请求）。重新点「＋ 添加账号」扫一次码，会**新增**一条账号并带上新的 Cookie —— 再把旧的那条删掉（底部状态栏右侧「删除账号」，有二次确认），最后补上坐标即可。
+
+**时间点怎么算的？**
+按**本机时间**，不是 UTC。只有 GitHub Actions 那种 cron 才需要减 8 小时。
+
+**换电脑 / 换盘符，配置还在吗？**
+便携版配置在 exe 同级的 `data\`，整个文件夹拷走就跟着走。但**开机自启写的是本机注册表**（`HKCU\...\Run`），换机器要重新打开一次开关——程序启动时会按设置自动对齐，不会出现「界面显示开着、其实没起来」。
+
+**删了一个账号，别的账号状态串了？**
+不会。删除时会同步挪动后面账号的「失败 / 需登录 / 单账号暂停」标记，都有用例覆盖。
+
+**杀软报毒？**
+单文件、无签名、会写注册表和启动项的常驻程序，被启发式引擎误报很常见。可以自行从源码构建，或把目录加白。
+
+---
+
+## 隐私与免责
+
+- `data.json` 里有 Cookie、经纬度、推送 Key，**只保存在你自己的机器上**，程序不会上传任何数据；仓库根目录的 `data.json`、`.env`、`web_signin/db/` 都已在 `.gitignore` 里。
+- 桌面端的「导出配置」会把账号凭证一起写进 json，**别随手发给别人**；截图、日志对外分享前请检查 Cookie、班级 ID、经纬度。
+- 本文截图使用虚构演示数据；仓库 `doc/app/` 下的图片可以放心引用。
+- 本项目仅供学习与技术交流，**请遵守所在学校的规定**，因使用本工具产生的一切后果由使用者自行承担。
+
+## 致谢
+
+- [JasonYANG170/AutoCheckBJMF](https://github.com/JasonYANG170/AutoCheckBJMF) —— 最初的签到实现
+- [emocat17/AutoSignBJMF](https://github.com/emocat17/AutoSignBJMF) —— 本仓库的直接上游
+- [gpui](https://github.com/zed-industries/zed) / gpui-kit —— 桌面端 UI 框架
+- [tray-icon](https://github.com/tauri-apps/tray-icon) —— 托盘图标与原生菜单
 
 ## 许可证
 
-本项目基于 [MIT License](LICENSE) 开源。
+[MIT License](LICENSE)
+
+<div align="center">
+
+如果这个工具帮你少漏签几次，点个 ⭐ 就好。
+
+</div>

@@ -1,0 +1,314 @@
+# Python 版使用说明（历史实现）
+
+> 桌面端已经用 Rust 重写（见仓库根目录 [README.md](../README.md)），日常使用请直接下 exe。
+> 本文件保留 Python 版的配置、部署与运维细节，面向「要在 Linux 服务器上跑」或者
+> 「想用 Web 管理端 / GitHub Actions」的场景。两版共用同一份 `data.json`。
+
+## 环境准备
+
+需要 **Python 3.10 及以上**（代码使用了 `str | None` 语法）。
+
+> Python 3.13 用户注意：Web 管理端依赖的 SQLAlchemy 必须 **≥ 2.0.32**（2.0.31 起初步支持 3.13，
+> 2.0.32 才完整支持）。仓库已钉 `SQLAlchemy==2.0.36`；若你手工降到 2.0.29，`import app` 会直接抛
+> `AssertionError: ...directly inherits TypingOnly...`，Web 端和调度器测试都跑不起来。
+
+```bash
+git clone https://github.com/iceblyte/AutoSignBJMF.git
+cd AutoSignBJMF
+
+# 建议用虚拟环境
+python -m venv .venv
+# Windows
+.venv\Scripts\activate
+# Linux / macOS
+source .venv/bin/activate
+
+# 命令行版依赖
+pip install -r requirements.txt
+```
+
+## 配置指南
+
+### 方法一：自动添加用户 (推荐)
+
+最简单的方法，无需手动抓包或查找 Cookie。
+
+1. **(可选) 配置公共参数**：
+   在项目根目录下创建 `.env` 文件（可从 `.env.example` 复制），填入经纬度等公共信息。
+   ```properties
+   # 是否启用公共配置 (True/False)
+   ENABLE_COMMON_CONFIG=True
+
+   # 公共配置参数
+   COMMON_LAT=xxxxxx  # 纬度
+   COMMON_LNG=xxxxxx  # 经度
+   COMMON_ACC=30      # 精度
+   COMMON_QMSG_KEY=   # Qmsg推送Key(可选)
+   COMMON_WX_KEY=     # Server酱推送Key(可选)
+   ```
+
+2. **运行自动工具**：
+   ```bash
+   python auto_add_user.py
+   ```
+
+3. **扫码登录**：
+   使用微信扫描弹出的二维码，程序会自动获取 Cookie 和班级信息并保存到 `data.json`。
+
+### 方法二：手动配置 (高级)
+
+如果你需要手动配置 `data.json`，可以按照以下步骤获取参数。
+
+#### 1. data.json 格式
+
+从 `data.json.example` 复制一份改名为 `data.json`：
+
+```json
+{
+    "students": [
+        {
+            "name": "用户备注",
+            "class": "123456",
+            "lat": "30.123456",
+            "lng": "120.123456",
+            "acc": "30",
+            "cookie": "从浏览器获取的Cookie字符串",
+            "QmsgKEY": "",
+            "WXKey": ""
+        }
+    ]
+}
+```
+
+> `WXKey` / `QmsgKEY` 写在每个学生对象里；留空则该学生不发通知。
+
+#### 2. 参数获取说明
+
+- **Cookie 获取方法 (PC端浏览器)**：
+  1. 电脑微信登录并打开签到页面：`http://g8n.cn/student/login?ref=%2Fstudent`
+  2. 按 `F12` 打开开发者工具，切换到 **网络 (Network)** 标签。
+  3. 刷新页面，在左侧请求列表中找到第一个请求（通常是数字或 student）。
+  4. 点击该请求，在右侧 **标头 (Headers)** -> **请求标头 (Request Headers)** 中找到 `Cookie`。
+  5. 复制 `Cookie:` 后面的所有内容（通常以 `PHPSESSID=...` 或 `remember_student_...` 开头）。
+  
+  ![浏览器查看Cookie](img5.jpg)
+
+- **Class (班级ID)**：
+  - 在上述浏览器页面的网址栏中，可以看到类似 `course/123456` 的内容，`123456` 即为班级ID。
+  - 或者在页面中查看。
+  ![浏览器查看班级码](img4.jpg)
+
+- **经纬度 (Lat/Lng)**：
+  - 使用 [高德地图坐标拾取器](https://lbs.amap.com/tools/picker) 获取。
+
+- **推送 Key (可选)**：
+  - **Qmsg酱**: [官网](https://qmsg.zendee.cn/) 注册获取 Key。
+  - **Server酱**: [官网](https://sct.ftqq.com/) 扫码获取 Key。
+
+## 手动执行一次签到
+
+```bash
+python BJMF.py
+```
+
+无论用哪种自动方式，都建议先手动跑一次确认配置无误。
+
+---
+
+## 方式一：GitHub Actions（免服务器）
+
+仓库已内置 [`.github/workflows/auto-signin.yml`](.github/workflows/auto-signin.yml)，每天定时执行一次签到，失败后每隔 10 分钟重试，最多 3 次。
+
+### 配置步骤
+
+1. **把 `data.json` 的内容存成 Secret**
+   仓库页面 → `Settings` → `Secrets and variables` → `Actions` → `New repository secret`
+   - Name: `DATA_JSON`
+   - Secret: 粘贴 `data.json` 的**完整 JSON 文本**
+
+2. **启用 workflow**
+   仓库页面 → `Actions` → 顶部若出现 "This workflow is disabled" 提示 → `Enable workflows`。
+   （仓库转公开、或长期没有运行记录时，GitHub 会把定时 workflow 置为 `disabled_manually` / `inactive`，必须手动启用，否则 cron 不会跑。）
+
+3. **验证**
+   `Actions` → `自动签到` → `Run workflow` 手动触发一次，看日志里是否签到成功。
+
+4. **Cookie 过期后更新 Secret**
+   登录态过期时日志里的用户姓名会显示 `未找到`，签到会直接跳过。重新扫码生成新的 `data.json` 后覆盖 Secret 即可：
+
+   ```bash
+   python auto_add_user.py                                    # 重新扫码，写入 data.json
+   gh secret set DATA_JSON --repo <你的用户名>/<仓库名> < data.json
+   ```
+
+### 关于定时时间
+
+```yaml
+schedule:
+  - cron: '31 13 * * *'   # UTC 13:31 = 北京时间 21:31
+```
+
+cron 用的是 **UTC**，不是本地时间。北京时间换算成 UTC 要减 8 小时。
+
+> ⚠️ **定时不保证准点。** GitHub 官方文档明确说明 `schedule` 事件在执行高峰期会被延迟，
+> 且最短间隔为 5 分钟、同一账户的定时任务过多时还可能被丢弃。
+> 实测延迟可能从几分钟到几小时——如果你学校的签到窗口很短，请改用下面两种常驻方式。
+
+## 方式二：本地常驻（自己电脑上跑）
+
+`signin_loop.py` 是一个纯标准库的常驻进程：按**系统本地时间**睡眠到点，再调用 `BJMF.py`，跑完继续等下一个点。
+
+```bash
+# 先验证一次配置（立即执行一次后退出）
+python signin_loop.py --once
+
+# 常驻：每天 07:30 和 21:31 执行
+python signin_loop.py --times 07:30,21:31
+```
+
+关掉终端进程就没了，所以配一个登录自启：
+
+```powershell
+# 需要管理员权限，注册一次即可（会隐藏控制台窗口）
+.\deploy\register-windows-task.ps1 -Times 07:30,21:31
+
+# 只想用 Web 管理端常驻
+.\deploy\register-windows-task.ps1 -Mode web
+
+# 先看看会注册什么，不改系统
+.\deploy\register-windows-task.ps1 -DryRun
+
+# 卸载
+.\deploy\register-windows-task.ps1 -Uninstall
+```
+
+查看与手动触发：
+
+```powershell
+Get-ScheduledTask -TaskName BJMF-AutoSignIn
+Start-ScheduledTask -TaskName BJMF-AutoSignIn
+```
+
+## 方式三：服务器部署（Docker 或 systemd）
+
+### Docker（Web 管理端 + 内置调度）
+
+`web_signin/` 自带 APScheduler，进程常驻即可每天按点执行，任务配置存在 SQLite 里。
+
+```bash
+# 用 compose 起（推荐）
+docker compose up -d
+
+# 或手动构建
+docker build -t bjmf-web -f web_signin/Dockerfile .
+docker run -d --name bjmf-web -p 9988:9988 --restart unless-stopped bjmf-web
+```
+
+访问 `http://服务器IP:9988` 扫码配置任务，时间点精确到秒，按 `Asia/Shanghai` 解释。
+
+> 注意：容器重建会丢失数据库，请把 `./web_signin/db` 留在宿主机（compose 已挂载）。
+> 安全提示：用户侧接口（`/api/qr`、`/api/tasks`、`/api/user/config`）**不做鉴权**，能访问端口的人即可提交和读取含 Cookie 的任务；
+> `/api/admin/*` 需要管理员 Key（首次访问 `/manage` 会引导你设置，数据库只存 SHA-256 哈希）。
+> 因此本地运行时默认只监听 `127.0.0.1`，需要对外服务时再显式设置 `WEB_SIGNIN_HOST=0.0.0.0`
+>（Docker 镜像内已设置），并自行加一层反向代理鉴权或防火墙限制。
+
+
+### systemd（命令行常驻）
+
+```bash
+sudo cp deploy/signin-loop.service /etc/systemd/system/
+# 按实际路径修改 WorkingDirectory / ExecStart
+sudo systemctl daemon-reload
+sudo systemctl enable --now signin-loop
+
+# 看日志
+journalctl -u signin-loop -f
+```
+
+---
+
+## web_signin Web 管理端
+
+`web_signin/` 提供了一个基于 **Flask + APScheduler** 的 Web 管理界面，用于在浏览器中扫码添加用户、配置多个时间点和查看签到日志。
+
+### 本地直接运行
+
+1. 安装 Web 版依赖（在项目根目录执行）：
+   ```bash
+   pip install -r web_signin/requirements.txt
+   ```
+2. （可选）复制配置模板：
+   ```bash
+   cd web_signin
+   copy config.json.example config.json  # Windows
+   # 或
+   cp config.json.example config.json    # Linux / macOS
+   ```
+   如需自定义端口，可在 `config.json` 中填写 `"port": 9988`，或通过环境变量 `WEB_SIGNIN_PORT` 覆盖。
+3. 启动 Web 服务：
+   ```bash
+   python web_signin/run.py
+   ```
+4. 在浏览器访问 `http://127.0.0.1:9988`。若修改了端口，请替换 `9988`。
+
+### 两个页面
+
+| 路径 | 用途 | 鉴权 |
+| --- | --- | --- |
+| `/` | 扫码添加用户、提交签到任务、查看自己的日志 | 无（靠扫码 token 定位到本人数据） |
+| `/manage` | 查看 / 筛选 / 修改 / 删除所有任务与日志 | 管理员 Key |
+
+首次打开 `/manage` 会提示「初始化管理员 Key」：设一个密码即可，随后自动登录，Key 只保存 SHA-256 哈希到 `web_signin/db/`。
+之后每次打开都用这个 Key 登录，登录得到的 token 只存在当前标签页的 `sessionStorage`，关掉即失效。
+
+也可以不用页面，直接走命令行：
+
+```bash
+# 首次初始化（只能调一次）
+curl -X POST http://127.0.0.1:9988/api/admin/init \
+  -H "Content-Type: application/json" -d '{"key":"你的管理员密码"}'
+
+# 登录拿 token（默认 24 小时有效）
+curl -X POST http://127.0.0.1:9988/api/admin/login \
+  -H "Content-Type: application/json" -d '{"key":"你的管理员密码"}'
+
+# 之后每个 /api/admin/* 请求带上 token
+curl -H "X-Admin-Token: <token>" http://127.0.0.1:9988/api/admin/tasks
+```
+
+> 忘了 Key 就删掉 `web_signin/db/web_signin.db` 里的 `settings` 记录（或整个库文件）重新初始化——
+> 注意这会一并删掉任务与日志，删之前先备份。
+
+## 开发：跑测试
+
+测试全程使用 mock，**不会发出真实网络请求，也不会产生真实签到**，可以放心反复运行。
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
+
+覆盖范围：`attendance` 的六种状态分支与多模块探测、`user_info` 的 Cookie 提取与页面解析、`notification` 的消息格式与超时、`config_manager` 的读写、`runner` 的退出码与班级回填、`signin_loop` 的时间计算、`web_signin` 调度器的时区与日志状态映射、全部 Flask 接口（任务创建/查询/日志、用户配置、管理员初始化/登录/token 鉴权/改删）、`auto_add_user` 的配置路径与日志脱敏，以及桌面端的数据目录判定、设置归一化、调度重试/暂停/跨点补跑、扫码 Cookie 提取和窗口构建冒烟。
+
+用例里，`tests/test_web_api.py` 用 Flask `test_client` + 临时 SQLite 覆盖后端接口；`tests/test_desktop_*.py` 覆盖桌面端逻辑，唯一需要图形环境的是 `test_desktop_app.py`（无桌面会话时会自动跳过）。
+
+## 文件与隐私说明
+
+- `data.json`、`.env`、`web_signin/config.json`、`web_signin/db/` 包含个人 Cookie、经纬度、推送 Key，
+  **已全部写入 `.gitignore`，不会被提交**，请自行保管。
+- 桌面版把同样的凭证写在 `data\data.json`（绿色版）或 `%USERPROFILE%\AutoSignBJMF\data.json`（单 exe），
+  这两个位置同样不在仓库里；`dist\AutoSignBJMF-便携版.zip` 是干净的，不含任何凭证，可以直接发给别人。
+- 签到失败时程序会在当前目录生成 `debug_html.txt`（页面快照，含真实姓名与班级 ID），同样已被忽略；
+  扫码登录失败时还可能生成 `web_signin/debug_qr.html`，`auto_add_user.py` 会生成 `login_qrcode.png`（含二维码票据），
+  这两个也已加入 `.gitignore`。**对外分享日志或截图前，请手动打码或删除其中的 Cookie、班级 ID、经纬度等隐私信息。**
+- `auto_add_user.py` 在终端回显配置时会对 Cookie 与推送 Key 打码，但**整段 stdout 仍可能含姓名与班级**，
+  贴日志到公开场合前请自行检查。
+- `doc/` 下的示例截图已对真实经纬度（`img0.jpg`）与班级 ID（`img5.jpg`）打码；
+  但 Git 历史中的旧版本仍是打码前的原图，彻底清除需要重写历史（`git filter-repo` + force push）。
+
+
+## 注意事项
+
+- 程序会自动检测并填充空的 class 字段。
+- 签到二维码/Cookie 具有时效性，如果签到失败（提示 Cookie 无效），请重新运行 `auto_add_user.py` 更新凭证。
+- 长时间没有运行（例如 Actions 被停用）后，务必先 `python BJMF.py` 手动验证一次 Cookie 是否还有效。
