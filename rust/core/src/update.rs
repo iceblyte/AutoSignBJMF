@@ -28,6 +28,9 @@ pub const ZIP_SUFFIX: &str = "-windows-x64.zip";
 pub const SUMS_ASSET: &str = "SHA256SUMS.txt";
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+/// 完整安装包可能有 6 MB 以上，慢网络不能用 API 的 20 秒超时。
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
+const CHECKSUM_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// 语义化版本（只比较三段数字，够本项目用）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -275,6 +278,7 @@ pub fn prepare_update(
 
     let mut response = client
         .get(&release.zip_url)
+        .timeout(DOWNLOAD_TIMEOUT)
         .send()
         .map_err(|error| UpdateError::Network(error.to_string()))?;
     let status = response.status();
@@ -290,6 +294,7 @@ pub fn prepare_update(
 
     let sums_text = client
         .get(&release.sums_url)
+        .timeout(CHECKSUM_TIMEOUT)
         .send()
         .map_err(|error| UpdateError::Network(error.to_string()))?
         .error_for_status()
