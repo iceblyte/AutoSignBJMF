@@ -23,7 +23,7 @@ pub fn render(view: &mut AppView, p: &Palette, cx: &mut Context<AppView>) -> Any
     let body = match view.settings_tab {
         SettingsTab::General => general(view, p, cx),
         SettingsTab::Data => data(view, p, cx),
-        SettingsTab::About => about(p),
+        SettingsTab::About => about(view, p, cx),
     };
 
     // 图标改用 gpui-kit 内置的 Lucide 图标集（与 ElegantClipboard 同一套），
@@ -242,7 +242,7 @@ fn general(view: &mut AppView, p: &Palette, cx: &mut Context<AppView>) -> AnyEle
                 } else {
                     view.state.log(
                         crate::state::LogKind::Warn,
-                        "开机自启写注册表失败（可能被安全软件或组策略拦住）",
+                        "开机自启创建开始菜单快捷方式失败（可能被安全软件拦住）",
                     );
                 }
                 cx.notify();
@@ -294,7 +294,7 @@ fn general(view: &mut AppView, p: &Palette, cx: &mut Context<AppView>) -> AnyEle
             group(p)
                 .child(row(
                     "开机自动启动",
-                    "登录 Windows 后静默启动，不弹窗，只在托盘运行",
+                    "在开始菜单启动文件夹创建快捷方式，登录 Windows 后静默进托盘",
                     autostart_switch,
                     p,
                 ))
@@ -391,7 +391,7 @@ fn data(view: &mut AppView, p: &Palette, cx: &mut Context<AppView>) -> AnyElemen
 
     pane(p)
         .child(heading("数据目录", p))
-        .child(sub("便携模式下自动使用 exe 同级的 data 目录，不写注册表。", p))
+        .child(sub("便携模式下自动使用 exe 同级的 data 目录。", p))
         .child(
             group(p)
                 .child(row(
@@ -537,7 +537,139 @@ fn data(view: &mut AppView, p: &Palette, cx: &mut Context<AppView>) -> AnyElemen
         .into_any_element()
 }
 
-fn about(p: &Palette) -> AnyElement {
+fn about(view: &mut AppView, p: &Palette, cx: &mut Context<AppView>) -> AnyElement {
+    use crate::update::UpdatePhase;
+
+    let phase = view.update.clone();
+    let busy = phase.is_busy();
+    let kind = if matches!(phase, UpdatePhase::Available { .. }) {
+        BtnKind::Primary
+    } else {
+        BtnKind::Default
+    };
+    let status = phase.label();
+    let action = phase.action_label();
+    let phase_for_click = phase.clone();
+    // 弹窗回调要求 'static，颜色是 Copy，先取出来再 move 进去。
+    let text_2 = p.text_2;
+    let text = p.text;
+    let line = p.line;
+    let surface_3 = p.surface_3;
+
+    let update_button = button(action, kind, BtnSize::Small, busy, p)
+        .id("check-update")
+        .cursor_pointer()
+        .on_click(click(cx, move |view, _, window, cx| match phase_for_click {
+            UpdatePhase::Scoop => {
+                let this = cx.entity();
+                window.open_dialog(cx, move |dialog, _window, _cx| {
+                    let copy = this.clone();
+                    dialog
+                        .title("由 Scoop 管理更新")
+                        .w(px(440.0))
+                        .centered()
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(rgb(text_2))
+                                .child("当前程序由 Scoop 安装，内置更新器已禁用。请在终端运行："),
+                        )
+                        .child(
+                            div()
+                                .mt(px(10.0))
+                                .rounded(px(6.0))
+                                .border_1()
+                                .border_color(rgb(line))
+                                .bg(rgb(surface_3))
+                                .px(px(10.0))
+                                .py(px(8.0))
+                                .text_size(px(12.0))
+                                .text_color(rgb(text))
+                                .child("scoop update autosignbjmf"),
+                        )
+                        .footer(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .gap(px(8.0))
+                                .child(
+                                    Button::new("copy-scoop-command")
+                                        .label("复制命令")
+                                        .on_click(move |_, _window, cx| {
+                                            let _ = copy.update(cx, |view, _| {
+                                                view.copy_scoop_command()
+                                            });
+                                        }),
+                                )
+                                .child(
+                                    Button::new("close-scoop-dialog")
+                                        .primary()
+                                        .label("知道了")
+                                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                                ),
+                        )
+                });
+            }
+            UpdatePhase::Available { .. } => {
+                let version = match &view.update {
+                    UpdatePhase::Available { version } => version.clone(),
+                    _ => String::new(),
+                };
+                let this = cx.entity();
+                window.open_dialog(cx, move |dialog, _window, _cx| {
+                    let install = this.clone();
+                    dialog
+                        .title(format!("安装更新 v{version}？"))
+                        .w(px(420.0))
+                        .centered()
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(rgb(text_2))
+                                .child("将下载并校验更新包，然后自动重启。当前正在运行的签到会中断。"),
+                        )
+                        .footer(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .gap(px(8.0))
+                                .child(
+                                    Button::new("cancel-update")
+                                        .label("取消")
+                                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                                )
+                                .child(
+                                    Button::new("confirm-update")
+                                        .primary()
+                                        .label("立即更新")
+                                        .on_click(move |_, window, cx| {
+                                            let _ = install
+                                                .update(cx, |view, cx| view.install_update(cx));
+                                            window.close_dialog(cx);
+                                        }),
+                                ),
+                        )
+                });
+            }
+            UpdatePhase::Checking | UpdatePhase::Downloading { .. } => {}
+            _ => view.check_updates(cx),
+        }));
+
+    let update_control = div()
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .child(
+            div()
+                .text_size(px(11.5))
+                .text_color(rgb(p.text_2))
+                .child(status),
+        )
+        .child(update_button)
+        .into_any_element();
+
     pane(p)
         .child(heading("关于", p))
         .child(
@@ -550,6 +682,12 @@ fn about(p: &Palette) -> AnyElement {
                         .text_color(rgb(p.text_2))
                         .child(format!("v{}", env!("CARGO_PKG_VERSION")))
                         .into_any_element(),
+                    p,
+                ))
+                .child(row(
+                    "软件更新",
+                    "绿色版自动检查 GitHub Releases；Scoop 安装请使用 scoop update",
+                    update_control,
                     p,
                 ))
                 .child(row(

@@ -13,6 +13,7 @@ pub mod settings;
 pub mod scheduler;
 pub mod site;
 pub mod timepoints;
+pub mod update;
 
 pub use model::{Config, Student};
 pub use notify::{Message, Notifier};
@@ -23,3 +24,4 @@ pub use settings::Settings;
 pub use scheduler::{Event, Hooks, Scheduler};
 pub use site::{Profile, SignOutcome, SignStatus, Site, SiteError};
 pub use timepoints::{humanize_delta, next_fire, parse_times, Clock, TimeError};
+pub use update::{CheckOutcome, Release, UpdateError, Version};

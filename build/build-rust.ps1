@@ -5,6 +5,8 @@
 #   powershell -File build\build-rust.ps1 -Release     # 额外产出 dist\release\ 下的
 #                                                       #   AutoSignBJMF-v<版本>.exe
 #                                                       #   AutoSignBJMF-portable-v<版本>.zip
+#                                                       #   autosignbjmf-v<版本>-windows-x64.zip（Scoop / portable-releases）
+#                                                       #   SHA256SUMS.txt
 #
 # 版本号唯一来源是 rust\Cargo.toml 的 workspace version；app\app.rc 里的
 # FILEVERSION 必须同步。脚本会核对两者，不一致直接报错（防止出现「资源里是旧版本」）。
@@ -100,9 +102,9 @@ try {
 - settings.json 界面设置（时间点、重试、开机自启等）
 - logs\         每天一个日志文件
 
-开机自启是**可选项**，默认关闭。在设置里打开后，会在本机写一条启动项
-（HKCU\Software\Microsoft\Windows\CurrentVersion\Run\AutoSignBJMF），
-不装服务、不写 Program Files；关掉开关即删除。其余配置始终只在本目录。
+开机自启是**可选项**，首次运行默认开启。开启后会在当前用户的开始菜单
+「启动」文件夹创建 AutoSignBJMF.lnk，不写注册表、不装服务；关掉开关即删除。
+其余配置始终只在本目录。
 
 注意：data.json 里含 Cookie 与坐标，请勿分享给他人。
 整个文件夹可以拷到 U 盘带走。
@@ -111,8 +113,37 @@ try {
         if (Test-Path $zip) { Remove-Item $zip -Force }
         Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -CompressionLevel Optimal
 
+        # ---- Scoop / portable-releases 专用包 ----
+        # 约定：zip 内必须只有一个顶层目录，名字与 zip 同名；
+        # 不放 data/，这样 Scoop 安装后数据仍落在 %USERPROFILE%\AutoSignBJMF\，
+        # scoop update 换版本目录时不会丢配置。
+        $scoopName = "autosignbjmf-v$version-windows-x64"
+        $scoopStage = Join-Path $rel $scoopName
+        if (Test-Path $scoopStage) { Remove-Item $scoopStage -Recurse -Force }
+        New-Item -ItemType Directory -Force -Path $scoopStage | Out-Null
+        Copy-Item $target (Join-Path $scoopStage "AutoSignBJMF.exe") -Force
+        $license = Join-Path $root "LICENSE"
+        if (Test-Path $license) { Copy-Item $license (Join-Path $scoopStage "LICENSE") -Force }
+        $scoopZip = Join-Path $rel "$scoopName.zip"
+        if (Test-Path $scoopZip) { Remove-Item $scoopZip -Force }
+        Compress-Archive -Path $scoopStage -DestinationPath $scoopZip -CompressionLevel Optimal
+
+        # ---- 校验和 ----
+        $sums = Join-Path $rel "SHA256SUMS.txt"
+        $assets = @($single, $zip, $scoopZip)
+        $lines = foreach ($asset in $assets) {
+            $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $(Split-Path -Leaf $asset)"
+        }
+        [IO.File]::WriteAllText(
+            $sums,
+            ($lines -join [Environment]::NewLine) + [Environment]::NewLine,
+            (New-Object Text.UTF8Encoding($false))
+        )
+
         Write-Host ("单文件：{0}（{1:N1} MB）" -f $single, ((Get-Item $single).Length / 1MB)) -ForegroundColor Green
         Write-Host ("便携包：{0}（{1:N1} MB）" -f $zip, ((Get-Item $zip).Length / 1MB)) -ForegroundColor Green
+        Write-Host ("Scoop 包：{0}（{1:N1} MB）" -f $scoopZip, ((Get-Item $scoopZip).Length / 1MB)) -ForegroundColor Green
         Write-Host "别忘了补 dist\release\notes-v$version.md" -ForegroundColor Yellow
     }
 }

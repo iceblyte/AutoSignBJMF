@@ -28,7 +28,9 @@ use gpui_kit::component::IndexPath;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::IconName;
 
+use bjmf_core::update::{CheckOutcome, Release};
 use crate::state::{mask_key, AccountStatus, AppState, LogKind, PillTone};
+use crate::update::UpdatePhase;
 use crate::theme::*;
 use crate::ui::widgets::*;
 use crate::window_policy::{decide, role_of, CloseAction, WindowRole};
@@ -63,6 +65,10 @@ pub struct AppView {
     pub add_time: String,
     /// 保存失败时的提示
     pub error: Option<String>,
+    /// 「关于」页的软件更新状态。
+    pub update: UpdatePhase,
+    /// 检查到的新版本（点「立即更新」时用）。
+    pub update_release: Option<Release>,
     /// 设置窗口当前页
     pub settings_tab: SettingsTab,
     /// 扫码会话（后台线程句柄）
@@ -411,6 +417,19 @@ impl AppView {
             }
         })
         .detach();
+        let update = if crate::update::is_scoop_install() {
+            crate::update::UpdatePhase::Scoop
+        } else {
+            crate::update::UpdatePhase::Idle
+        };
+        let mut state = state;
+        if update == crate::update::UpdatePhase::Scoop {
+            state.log(
+                LogKind::Info,
+                "当前由 Scoop 安装，内置更新器已禁用；请使用 scoop update autosignbjmf",
+            );
+        }
+
         let mut view = Self {
             state,
             runtime,
@@ -424,6 +443,8 @@ impl AppView {
             settings_focus,
             add_time: String::new(),
             error: None,
+            update,
+            update_release: None,
             settings_tab: SettingsTab::General,
             qr: None,
             qr_image: None,
@@ -669,7 +690,7 @@ impl AppView {
                             "托盘：已关闭开机自启".to_string()
                         }
                     } else {
-                        "托盘：开机自启写注册表失败（可能被安全软件或组策略拦住）".to_string()
+                        "托盘：创建开始菜单启动快捷方式失败（可能被安全软件拦住）".to_string()
                     },
                 );
             }
@@ -777,6 +798,15 @@ impl AppView {
         self.state.last_exit = last_exit;
         for (kind, line) in self.runtime.drain() {
             self.state.log(kind, line);
+        }
+        // 启动检查发现的新版本：搬到界面状态（不自动下载，等用户点「立即更新」）
+        if let Some(release) = self.runtime.take_available_update() {
+            if !self.update.is_busy() && self.update != UpdatePhase::Scoop {
+                self.update = UpdatePhase::Available {
+                    version: release.version.to_string(),
+                };
+                self.update_release = Some(release);
+            }
         }
         if self.qr.is_some() {
             // 扫码会话进行中：每轮把后台线程的最新状态搬进界面
@@ -1356,6 +1386,130 @@ impl AppView {
     pub fn run_now(&mut self) {
         self.runtime.request_run_now();
         self.state.log(LogKind::Info, "已请求立即签到");
+    }
+
+    /// 手动检查更新（关于页按钮）。
+    pub fn check_updates(&mut self, cx: &mut Context<Self>) {
+        if crate::update::is_scoop_install() {
+            self.update = UpdatePhase::Scoop;
+            cx.notify();
+            return;
+        }
+        if self.update.is_busy() {
+            return;
+        }
+        self.update = UpdatePhase::Checking;
+        self.state.log(LogKind::Info, "正在检查更新…");
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { crate::update::check_blocking() })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(CheckOutcome::Available(release)) => {
+                        let version = release.version.to_string();
+                        view.update = UpdatePhase::Available {
+                            version: version.clone(),
+                        };
+                        view.update_release = Some(release);
+                        view.state
+                            .log(LogKind::Info, format!("发现新版本 v{version}"));
+                    }
+                    Ok(CheckOutcome::UpToDate { latest }) => {
+                        view.update = UpdatePhase::UpToDate {
+                            version: latest.to_string(),
+                        };
+                        view.update_release = None;
+                        view.state
+                            .log(LogKind::Info, format!("已是最新版本 v{latest}"));
+                    }
+                    Err(message) => {
+                        view.update = UpdatePhase::Failed {
+                            message: message.clone(),
+                        };
+                        view.state
+                            .log(LogKind::Warn, format!("检查更新失败：{message}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 下载并安装已发现的新版本。
+    pub fn install_update(&mut self, cx: &mut Context<Self>) {
+        if self.update.is_busy() {
+            return;
+        }
+        let Some(release) = self.update_release.clone() else {
+            self.check_updates(cx);
+            return;
+        };
+        let version = release.version.to_string();
+        self.update = UpdatePhase::Downloading {
+            version: version.clone(),
+        };
+        self.state
+            .log(LogKind::Info, format!("开始下载更新 v{version}…"));
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let prepared = cx
+                .background_executor()
+                .spawn(async move { crate::update::download_and_prepare(&release) })
+                .await;
+            match prepared {
+                Ok(prepared) => {
+                    let version = prepared.version.to_string();
+                    let launched = crate::update::launch_helper(&prepared);
+                    let launched_ok = launched.is_ok();
+                    let error_text = launched.err().map(|error| error.to_string());
+                    let _ = this.update(cx, |view, cx| {
+                        match error_text {
+                            None => {
+                                view.state.log(
+                                    LogKind::Info,
+                                    format!("更新 v{version} 已准备，正在重启…"),
+                                );
+                                view.update = UpdatePhase::Idle;
+                            }
+                            Some(error) => {
+                                let message = format!("启动更新脚本失败：{error}");
+                                view.update = UpdatePhase::Failed {
+                                    message: message.clone(),
+                                };
+                                view.state.log(LogKind::Bad, message);
+                            }
+                        }
+                        cx.notify();
+                    });
+                    if launched_ok {
+                        cx.update(|app| app.quit());
+                    }
+                }
+                Err(message) => {
+                    let _ = this.update(cx, |view, cx| {
+                        view.update = UpdatePhase::Failed {
+                            message: message.clone(),
+                        };
+                        view.state
+                            .log(LogKind::Bad, format!("下载更新失败：{message}"));
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// 把 Scoop 更新命令放进剪贴板。
+    pub fn copy_scoop_command(&mut self) {
+        let _ = set_clipboard_text("scoop update autosignbjmf");
+        self.state.log(LogKind::Info, "已复制：scoop update autosignbjmf");
     }
 
     /// 把当前日志复制到剪贴板（Win32 Unicode，中文不会乱码）。

@@ -23,6 +23,13 @@ async-channel = "2"
 # 从 &mut Window 直接取 HWND，比枚举顶层窗口可靠
 raw-window-handle = "0.6"
 rfd = "0.15"
+# 创建开始菜单启动快捷方式（IShellLinkW / IPersistFile）
+windows = { version = "0.62", features = [
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

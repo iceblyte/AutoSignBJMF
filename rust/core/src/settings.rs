@@ -66,8 +66,8 @@ impl Default for Settings {
             times: vec![DEFAULT_TIME.to_string()],
             retry_attempts: DEFAULT_RETRY_ATTEMPTS,
             retry_delay_minutes: DEFAULT_RETRY_DELAY_MINUTES,
-            // 默认不开：开机自启要写本机注册表（便携版尤其不该悄悄写），
-            // 由用户在设置里明确打开。老配置里已有 true 的照旧保留。
+            // 默认不开：首次运行由程序显式打开并落盘，已有配置尊重用户选择。
+            // 老配置里已有 true 的照旧保留。
             autostart: false,
             minimize_to_tray: true,
             acc: DEFAULT_ACC.to_string(),

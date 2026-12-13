@@ -49,7 +49,7 @@
 | **失败重试** | 1–10 次、间隔 1–60 分钟；只重跑失败的账号，已签成的不重复提交 |
 | **通知** | Server 酱（微信）、Qmsg 酱（QQ）按账号配置，可单独开关，一轮结束发汇总 |
 | **托盘常驻** | 关窗 = 销毁窗口，内存从 ~17 MB 掉到 ~4 MB，签到继续 |
-| **开机自启** | 写 HKCU 启动项，`--tray` 静默启动，不闪窗口、不初始化显卡 |
+| **开机自启** | 在开始菜单「启动」文件夹放快捷方式，`--tray` 静默启动，不写注册表 |
 | **单实例** | 重复双击不会起第二份，只会把已在运行的窗口唤到前台 |
 | **主题** | 浅色 / 深色 / 跟随系统，与 Web 端同一套设计令牌 |
 | **日志** | 界面最近 200 行 + 按天落盘 + 保留天数 + 一键复制 / 清空 / 打开目录 |
@@ -65,10 +65,20 @@
 
 | 文件 | 适合 | 数据放在 |
 | --- | --- | --- |
-| `AutoSignBJMF-portable-v1.2.0.zip` | **推荐**。解压到任意目录（U 盘也行），配置跟着文件夹走 | exe 同级 `data\` |
-| `AutoSignBJMF-v1.2.0.exe` | 只想放一个文件在桌面 | `C:\Users\<用户名>\AutoSignBJMF\` |
+| `AutoSignBJMF-portable-v1.3.0.zip` | **推荐**。解压到任意目录（U 盘也行），配置跟着文件夹走 | exe 同级 `data\` |
+| `AutoSignBJMF-v1.3.0.exe` | 只想放一个文件在桌面 | `C:\Users\<用户名>\AutoSignBJMF\` |
 
 判断规则很简单：**exe 旁边有没有 `data\` 目录**。有就是便携模式，没有就写用户目录。
+
+也可以用 Scoop 安装和更新：
+
+```powershell
+scoop bucket add iceblyte https://github.com/iceblyte/scoop-bucket
+scoop install iceblyte/autosignbjmf
+scoop update iceblyte/autosignbjmf
+```
+
+Scoop 安装的数据仍然在 `C:\Users\<用户名>\AutoSignBJMF\`，升级时不会覆盖配置。
 
 ### 系统要求
 
@@ -93,7 +103,7 @@
 ### 3. 让它一直在后台
 
 - **关闭窗口**默认 = 最小化到托盘，调度不停（可在设置里改成「直接退出」）；
-- **开机自启**在设置 → 常规里打开，登录 Windows 后静默进托盘；
+- **开机自启**首次运行默认开启：在 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\AutoSignBJMF.lnk` 创建快捷方式，不写注册表；可在设置 → 常规里关闭；
 - 托盘图标左键单击 / 双击打开窗口，右键是菜单：
 
 ```
@@ -106,6 +116,12 @@
 ```
 
 > Windows 11 默认把新图标收进「隐藏的图标」里。想让它常驻任务栏，到 `设置 → 个性化 → 任务栏 → 其他系统托盘图标` 里打开本程序。
+
+### 4. 检查更新
+
+绿色版启动后会自动查询 GitHub Releases，也可以到 **设置 → 关于 → 软件更新** 手动检查。发现新版本后确认即可下载、校验、覆盖并自动重启。
+
+Scoop 安装会禁用内置更新器，请在终端运行 `scoop update autosignbjmf`；关于页也会显示这条命令并支持一键复制。
 
 ---
 
@@ -181,6 +197,7 @@ rust/
 | --- | --- |
 | 便携版（exe 同级有 `data\`） | `<exe 所在目录>\data\` |
 | 单文件版（没有 `data\`） | `C:\Users\<用户名>\AutoSignBJMF\` |
+| Scoop 安装（包内不含 `data\`） | `C:\Users\<用户名>\AutoSignBJMF\`，`scoop update` 不会覆盖 |
 | 环境变量 `AUTOSIGN_DATA_DIR` | 强制指定（做演示、跑测试用） |
 
 目录里就这几样东西：
@@ -280,7 +297,7 @@ cargo run -p bjmf-app -- --tray                          # 只进托盘，不开
 powershell -File build\build-rust.ps1 -Release           # 出 exe + 便携 zip
 ```
 
-产物：`dist\release\AutoSignBJMF-v<版本>.exe` 与 `AutoSignBJMF-portable-v<版本>.zip`（包内不含任何账号数据）。版本号唯一来源是 `rust/Cargo.toml` 的 workspace version，脚本会核对 `app.rc` 的 `FILEVERSION`，不一致直接报错。
+产物：`dist\release\AutoSignBJMF-v<版本>.exe`、`AutoSignBJMF-portable-v<版本>.zip`、Scoop 用的 `autosignbjmf-v<版本>-windows-x64.zip`（单一顶层目录、包内不含任何账号数据）以及 `SHA256SUMS.txt`。版本号唯一来源是 `rust/Cargo.toml` 的 workspace version，脚本会核对 `app.rc` 的 `FILEVERSION`，不一致直接报错。
 
 ### 测试
 
@@ -333,13 +350,13 @@ Cookie 过期了。这个状态下不会去提交签到（省一次无效请求�
 按**本机时间**，不是 UTC。只有 GitHub Actions 那种 cron 才需要减 8 小时。
 
 **换电脑 / 换盘符，配置还在吗？**
-便携版配置在 exe 同级的 `data\`，整个文件夹拷走就跟着走。但**开机自启写的是本机注册表**（`HKCU\...\Run`），换机器要重新打开一次开关——程序启动时会按设置自动对齐，不会出现「界面显示开着、其实没起来」。
+便携版配置在 exe 同级的 `data\`，整个文件夹拷走就跟着走。开机自启写在**当前用户的开始菜单启动文件夹**（`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\AutoSignBJMF.lnk`），换机器后程序启动时会按设置重写一次，不会出现「界面显示开着、其实没起来」。
 
 **删了一个账号，别的账号状态串了？**
 不会。删除时会同步挪动后面账号的「失败 / 需登录 / 单账号暂停」标记，都有用例覆盖。
 
 **杀软报毒？**
-单文件、无签名、会写注册表和启动项的常驻程序，被启发式引擎误报很常见。可以自行从源码构建，或把目录加白。
+单文件、无签名、会创建开始菜单启动快捷方式的常驻程序，被启发式引擎误报很常见。可以自行从源码构建，或把目录加白。
 
 ---
 

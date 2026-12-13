@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use bjmf_core::scheduler::{Event, Hooks, Scheduler};
 use bjmf_core::timepoints::parse_time_list;
+use bjmf_core::update::{CheckOutcome, Release};
 use bjmf_core::{Notifier, Runner, Settings, Site};
 use chrono::{Local, NaiveDateTime};
 
@@ -28,6 +29,8 @@ pub struct Shared {
     pub last_exit: Option<i32>,
     /// 待界面消费的日志（界面取走后清空）
     pub pending: Vec<(LogKind, String)>,
+    /// 启动时后台检查到的新版本（界面取走后清空）。
+    pub available_update: Option<Release>,
 }
 
 pub type SharedHandle = Arc<Mutex<Shared>>;
@@ -280,6 +283,45 @@ impl Runtime {
             None
         };
 
+        // ---- 启动检查更新 ----
+        // 只在非 Scoop 安装时启用；结果只写日志 + 留给界面显示，不自动重启。
+        if !crate::update::is_scoop_install() {
+            let shared = shared.clone();
+            let spawned = std::thread::Builder::new()
+                .name("bjmf-update-check".into())
+                .spawn(move || {
+                    std::thread::sleep(Duration::from_secs(10));
+                    match crate::update::check_blocking() {
+                        Ok(CheckOutcome::Available(release)) => {
+                            let version = release.version.to_string();
+                            push(
+                                &shared,
+                                LogKind::Info,
+                                format!(
+                                    "发现新版本 v{version}，可在 设置 → 关于 中更新"
+                                ),
+                            );
+                            if let Ok(mut guard) = shared.lock() {
+                                guard.available_update = Some(release);
+                            }
+                        }
+                        Ok(CheckOutcome::UpToDate { latest }) => {
+                            push(
+                                &shared,
+                                LogKind::Info,
+                                format!("检查更新：已是最新版本 v{latest}"),
+                            );
+                        }
+                        Err(message) => {
+                            push(&shared, LogKind::Warn, format!("检查更新失败：{message}"));
+                        }
+                    }
+                });
+            if let Err(error) = spawned {
+                crate::ui_debug(&format!("update-check: 线程启动失败：{error}"));
+            }
+        }
+
         Self {
             shared,
             stop,
@@ -364,6 +406,14 @@ impl Runtime {
     }
 
     /// 托盘是否请求把窗口提到前台（取走即清）。
+
+    /// 取走启动检查发现的新版本（取走即清）。
+    pub fn take_available_update(&self) -> Option<Release> {
+        self.shared
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.available_update.take())
+    }
 
     /// 把共享状态里攒下的日志搬到界面上。
     pub fn drain(&self) -> Vec<(LogKind, String)> {

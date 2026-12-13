@@ -13,6 +13,7 @@ regex.workspace = true
 scraper.workspace = true
 thiserror.workspace = true
 reqwest.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 httpmock.workspace = true

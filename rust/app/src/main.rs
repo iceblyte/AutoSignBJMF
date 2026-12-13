@@ -27,6 +27,7 @@ mod state;
 mod system;
 mod theme;
 mod ui;
+mod update;
 mod window_policy;
 
 use std::sync::Arc;
@@ -78,7 +79,19 @@ fn main() {
     let _ = paths.ensure();
     let config_path = paths.config_file();
     let settings_path = paths.settings_file();
+    // 首次运行（还没有 settings.json）默认开启开机自启；已有配置尊重用户选择。
+    let first_run = !settings_path.exists();
     let mut state = AppState::load(paths);
+    if first_run {
+        state.settings.autostart = true;
+        match state.settings.save(state.paths.settings_file()) {
+            Ok(()) => state.log(
+                state::LogKind::Info,
+                "首次运行：已默认开启开机自启（开始菜单启动文件夹）",
+            ),
+            Err(error) => state.log(state::LogKind::Warn, format!("首次运行设置保存失败：{error}")),
+        }
+    }
     // 记一条启动日志：落盘后用户下次打开还能看到上次什么时候跑过
     state.log(
         crate::state::LogKind::Info,
@@ -91,18 +104,14 @@ fn main() {
     match system::autostart::sync(state.settings.autostart) {
         system::autostart::Synced::Written => state.log(
             state::LogKind::Info,
-            "开机自启：已写入本机启动项（指向当前 exe，--tray 静默启动）",
+            "开机自启：已在开始菜单启动文件夹创建快捷方式（--tray 静默启动）",
         ),
         system::autostart::Synced::Removed => {
-            state.log(state::LogKind::Info, "开机自启：已从本机启动项移除")
+            state.log(state::LogKind::Info, "开机自启：已从开始菜单启动文件夹移除")
         }
-        system::autostart::Synced::Foreign => state.log(
-            state::LogKind::Warn,
-            "开机自启：注册表里的启动项指向另一份程序，未改动",
-        ),
         system::autostart::Synced::Failed => state.log(
             state::LogKind::Warn,
-            "开机自启：写注册表失败（可能被安全软件或组策略拦住）",
+            "开机自启：创建开始菜单启动快捷方式失败（可能被安全软件拦住）",
         ),
         system::autostart::Synced::UpToDate | system::autostart::Synced::Absent => {}
     }

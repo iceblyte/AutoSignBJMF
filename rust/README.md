@@ -72,23 +72,28 @@ CI 上的做法是装 Windows SDK（`choco install windows-sdk-10.0` 或 msbuild
 > 实体（`AppView`）通过 `boot` 里的一个 thread_local 强引用活着 —— 否则拆窗口时
 > 它是唯一强引用，会被回收，表现是「点托盘没反应」。
 >
-> 开机自启走「托盘模式」：注册表里写的是 `"exe" --tray`，启动时把平台切到
+> 开机自启走「托盘模式」：开始菜单启动文件夹里的快捷方式参数是 `--tray`，启动时把平台切到
 > `WindowingRequest::Headless`（不 `attach_gpu`），所以一个窗口、一份 D3D 设备都不占；
 > 第一次点托盘「打开」时才 `request_windowing(Windowed)` + `open_window`。
 > 前提是 `QuitMode::Explicit`，否则没有窗口 gpui 会当成"该退出了"。
 > 手动双击（没有 `--tray`）行为不变，直接开窗。
 >
-> **便携模式与注册表**：便携只改**数据目录**（exe 同级有 `data/` 就地读写），
-> 开机自启仍然只能是 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\AutoSignBJMF`
-> 这一条 —— Windows 没有「跟着 U 盘走」的自启机制（启动文件夹的 `.lnk` 同样写在用户
-> 配置里）。所以便携版**默认不开**，用户主动打开才写，关掉即删；配置、Cookie、日志
-> 始终只在 `data/` 里。
+> **便携模式与开机自启**：便携只改**数据目录**（exe 同级有 `data/` 就地读写）。
+> v1.3.0 起开机自启改为在
+> `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\AutoSignBJMF.lnk`
+> 创建快捷方式（`IShellLinkW` + `IPersistFile`），**不再写注册表**。首次运行默认开启，
+> 之后尊重 `settings.json` 里的选择；关掉开关即删除快捷方式。
 >
-> 注册表是**本机**的、设置是跟着文件夹走的，两边必然会对不上（换机器、换盘符、挪目录）。
-> 因此：启动时 `autostart::sync(settings.autostart)` 按设置对齐一次；界面上的开关与
-> 托盘文案都按 `autostart::is_active()`（这条命令是否指向**当前这份** exe）显示，
-> 不再拿 json 里的意愿冒充。老版本只在「注册表已有值」时才改写，就会出现
-> 「界面显示已开启、开机其实没起来」。
+> 快捷方式是**本机**的、设置是跟着文件夹走的，两边可能对不上（换机器、换盘符、挪目录）。
+> 因此启动时 `autostart::sync(settings.autostart)` 按设置对齐一次；界面开关与托盘文案都按
+> `autostart::is_active()`（快捷方式是否指向**当前这份** exe）显示。
+>
+> **内置更新器**（v1.3.0）：`bjmf_core::update` 查询
+> `iceblyte/portable-releases` 的 `autosignbjmf-v*` release，比较版本并下载
+> `autosignbjmf-v<version>-windows-x64.zip`，用 `SHA256SUMS.txt` 校验后交给
+> 临时 PowerShell 脚本覆盖 exe 并重启。启动后自动检查一次，用户确认后
+> 才下载；`current_exe` 位于 Scoop 的 `apps\<app>\current` 时禁用内置更新器，
+> 改为提示 `scoop update autosignbjmf`。
 >
 > 口径说明：Windows 上「占多大内存」看两个数——任务管理器的「内存」列是**私有工作集**，
 > 资源监视器的「提交」是进程提交量。托盘常驻应用真正影响别人的是前者；提交量主要是
@@ -242,7 +247,7 @@ GPUI 单进程就能同时满足「开窗 55 MB」「关窗后不掉到几百兆
 - **真正的关窗到托盘**：`system::win` 按进程 id 找 HWND，关窗时 `ShowWindow(SW_HIDE)`，
   进程与调度继续跑；托盘「打开主窗口」走 `ShowWindowAsync + SetForegroundWindow` 恢复（最大化状态保留）。
   回归脚本：`python rust/_tools/close_test.py`（拉起 → 发 WM_CLOSE → 断言隐藏且进程存活）
-- 打包：`build/build-rust.ps1`（`-Portable` 额外出一份便携 zip，包内不含任何账号数据）
+- 打包：`build/build-rust.ps1 -Release`（额外产出便携 zip、Scoop 兼容 zip 与 `SHA256SUMS.txt`，包内不含任何账号数据）
 
 ### 已完成（第十五轮）
 
@@ -482,9 +487,11 @@ RUSTFLAGS="-C target-feature=+crt-static" cargo build --release -p bjmf-app --ta
   ico 由 `design/v2/assets/logo.png` 生成，7 档尺寸，四周留白 22%（32px 下轨道不会被裁）
 - **托盘双击打开主窗口**：`TrayIconEvent::DoubleClick` → 置 `show_requested` → 下一帧 `ShowWindow`
 
-### 仍未完成
+### v1.3.0：开机自启与内置更新
 
-- 托盘菜单的「开机自启」文案改完设置后要重启才刷新（注册表已即时生效）
+- 开机自启改为开始菜单启动文件夹快捷方式（COM `IShellLinkW`），首次运行默认开启
+- 新增 GitHub Releases 检查、SHA-256 校验、辅助脚本覆盖重启
+- Scoop 安装自动禁用内置更新器，并提示 `scoop update autosignbjmf`
 
 ### 本地运行
 
