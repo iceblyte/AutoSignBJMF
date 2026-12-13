@@ -78,7 +78,7 @@ scoop install iceblyte/autosignbjmf
 scoop update iceblyte/autosignbjmf
 ```
 
-Scoop 安装的数据仍然在 `C:\Users\<用户名>\AutoSignBJMF\`，升级时不会覆盖配置。
+Scoop 安装的数据放在 Scoop 持久化目录：`%USERPROFILE%\scoop\persist\autosignbjmf\data`（自定义 Scoop 根目录时相应变化），`scoop update` 不会覆盖配置。
 
 ### 系统要求
 
@@ -197,7 +197,7 @@ rust/
 | --- | --- |
 | 便携版（exe 同级有 `data\`） | `<exe 所在目录>\data\` |
 | 单文件版（没有 `data\`） | `C:\Users\<用户名>\AutoSignBJMF\` |
-| Scoop 安装（包内不含 `data\`） | `C:\Users\<用户名>\AutoSignBJMF\`，`scoop update` 不会覆盖 |
+| Scoop 安装（manifest `persist: data`） | `<Scoop 根目录>\persist\autosignbjmf\data`，`scoop update` 不会覆盖 |
 | 环境变量 `AUTOSIGN_DATA_DIR` | 强制指定（做演示、跑测试用） |
 
 目录里就这几样东西：
