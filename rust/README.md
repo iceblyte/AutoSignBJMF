@@ -493,6 +493,12 @@ RUSTFLAGS="-C target-feature=+crt-static" cargo build --release -p bjmf-app --ta
 - 新增 GitHub Releases 检查、SHA-256 校验、辅助脚本覆盖重启
 - Scoop 安装自动禁用内置更新器，并提示 `scoop update autosignbjmf`
 
+### v1.3.1：修复设置页弹窗崩溃
+
+- 设置窗口补包 `gpui_kit::base::Root`，修复点击「Scoop 更新说明」等弹窗时
+  panic「component window state is missing」导致进程退出
+- 更新包下载超时放宽到 10 分钟，慢网络不再误报失败
+
 ### 本地运行
 
 ```bash

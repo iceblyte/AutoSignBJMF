@@ -987,7 +987,14 @@ impl AppView {
                 return;
             };
             crate::ui_debug("open_settings: creating window");
-            let opened = cx.update(|app| app.open_window(options, move |_, _| entity.clone()));
+            // 设置窗口必须和主窗口一样包一层 gpui-kit 的 Root：
+            // open_dialog 需要组件窗口状态，直接 open_window(entity) 会在点弹窗时
+            // panic「component window state is missing」。
+            let opened = cx.update(|app| {
+                app.open_window(options, move |window, cx| {
+                    cx.new(|cx| gpui_kit::base::Root::new(entity.clone(), window, cx))
+                })
+            });
             match &opened {
                 Ok(handle) => {
                     let id = handle.window_id();
