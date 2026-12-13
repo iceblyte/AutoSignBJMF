@@ -232,7 +232,7 @@ fn general(view: &mut AppView, p: &Palette, cx: &mut Context<AppView>) -> AnyEle
         .on_change(move |checked: &bool, _window, cx: &mut App| {
             let next = *checked;
             app.update(cx, |view, cx| {
-                // 先写注册表，再以「写完的真实状态」为准落盘 —— 否则设置里
+                // 先创建快捷方式，再以「写完的真实状态」为准落盘 —— 否则设置里
                 // 「开着」而实际没写上，用户看到的是个假开关。
                 crate::system::autostart::set_enabled(next);
                 let actual = crate::system::autostart::is_active();

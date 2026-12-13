@@ -275,7 +275,7 @@ mod tests {
         assert_eq!(loaded.retry_attempts, 3);
         assert_eq!(loaded.retry_delay_minutes, 5);
         assert!(loaded.minimize_to_tray);
-        assert!(!loaded.autostart, "开机自启默认关闭（要写注册表，得用户主动开）");
+        assert!(!loaded.autostart, "开机自启默认关闭（首次运行由程序显式开启）");
     }
 
     #[test]
