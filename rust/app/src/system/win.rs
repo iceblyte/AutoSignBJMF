@@ -300,41 +300,14 @@ pub fn window_hwnd_of(window: &gpui_kit::Window) -> Option<*mut c_void> {
     }
 }
 
-/// 隐藏指定窗口（主窗口「最小化到托盘」用）。
-pub fn hide_window(window: &gpui_kit::Window) -> bool {
-    hide_window_with(window, false, false)
-}
-
-/// 隐藏主窗口，并把它记进唤醒缓存。
-///
-/// 只有主窗口能写缓存 —— 设置窗口也走 hide 的话，缓存会被它覆盖，
-/// 之后托盘「打开主窗口」就会把设置窗口叫出来。
-pub fn hide_main_window_of(window: &gpui_kit::Window) -> bool {
-    // 主窗口藏起来 = 程序进入后台常驻：顺手把内存让出去
-    hide_window_with(window, true, true)
-}
-
-fn hide_window_with(window: &gpui_kit::Window, remember: bool, background: bool) -> bool {
-    let Some(hwnd) = window_hwnd_of(window) else {
-        return false;
-    };
-    if remember {
-        // 窗口一旦隐藏，EnumWindows 就找不到它了，唤回只能靠这个句柄
-        if let Ok(mut guard) = cache().lock() {
-            *guard = Some(hwnd as isize);
-        }
-    }
-    let ok = unsafe { ShowWindow(hwnd, SW_HIDE) != 0 };
-    if background {
-        enter_background();
-    }
-    ok
-}
-
 /// 把指定窗口显示出来，最小化的先还原。
 ///
 /// **不写主窗口缓存**：这个函数也被设置窗口复用（托盘再点设置），
 /// 之前在这里写缓存会把"主窗口"改成设置窗口，之后「打开主窗口」就叫错人。
+///
+/// 顺带记录一条策略变更：原来的 `hide_window` / `hide_main_window_of`（「设置页
+/// 关闭 = 隐藏」时代的产物）已删除。隐藏窗口会让平台一直停在 windowed ——
+/// gpui 要求切 headless 时不能有**任何**窗口，那样关掉主窗口后内存也下不来。
 pub fn show_window(window: &gpui_kit::Window) -> bool {
     leave_background();
     let Some(hwnd) = window_hwnd_of(window) else {
@@ -500,6 +473,26 @@ pub fn hide_main_window() -> bool {
         },
         None => false,
     }
+}
+
+/// 主窗口还在前台区域时把它激活；**最小化时保持最小化**。
+///
+/// 用于「关闭设置窗口」：设置窗口是独立窗口，被销毁后焦点不会自动回到主窗口，
+/// 用户会看到任务栏闪一下、主窗口仍在别的窗口后面。
+///
+/// 但不能用 [`show_main_window`]：那条路会 `SW_RESTORE` 把用户之前最小化的主窗口
+/// 还原出来 —— 关一扇设置页顺手弹出主窗口，比不激活更烦人。
+pub fn focus_main_window_quietly() -> bool {
+    let Some(hwnd) = main_window() else {
+        return false;
+    };
+    unsafe {
+        if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+            return false;
+        }
+        force_foreground(hwnd);
+    }
+    true
 }
 
 /// 重新显示并把窗口提到前台；最大化状态会被保留。

@@ -278,3 +278,23 @@ fn hook_close(
         });
     });
 }
+
+/// 设置窗口的「系统关闭」拦截：和主窗口一样不直接拆窗，置标志交给界面。
+///
+/// 之前设置窗口没有这个钩子，Alt+F4 / 任务栏关闭会绕过 `close_settings`：
+/// 平台把窗口拆掉、`settings_window` 留成陈旧 id，而且不切 headless（内存卡住）。
+///
+/// 这里收的是 flag 而不是 entity：调用点在 `open_settings` 的异步任务里，手里是
+/// `AsyncApp`，不方便再 borrow 同一个 `AppView`。
+pub fn hook_settings_close(
+    handle: &AnyWindowHandle,
+    signal: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    cx: &mut AsyncApp,
+) {
+    let _ = handle.update(cx, move |_view, window, cx| {
+        window.on_window_should_close(cx, move |_window, _cx| {
+            signal.store(true, std::sync::atomic::Ordering::SeqCst);
+            false
+        });
+    });
+}

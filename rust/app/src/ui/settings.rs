@@ -339,10 +339,10 @@ fn general(view: &mut AppView, p: &Palette, cx: &mut Context<AppView>) -> AnyEle
                         .flex_1()
                         .text_size(px(11.5))
                         .text_color(rgb(p.text_3))
-                        .child("设置即时保存，无需确认"),
+                        .child("设置即时保存，关闭本页不影响已保存的配置"),
                 )
                 .child(
-                    button("完成", BtnKind::Primary, BtnSize::Small, false, p)
+                    button("关闭", BtnKind::Primary, BtnSize::Small, false, p)
                         .id("settings-done")
                         .cursor_pointer()
                         .on_click(click(cx, |view, _, window, cx| {
@@ -526,7 +526,7 @@ fn data(view: &mut AppView, p: &Palette, cx: &mut Context<AppView>) -> AnyElemen
                         .child("单实例 · 本地存储 · 不收集任何数据"),
                 )
                 .child(
-                    button("完成", BtnKind::Primary, BtnSize::Small, false, p)
+                    button("关闭", BtnKind::Primary, BtnSize::Small, false, p)
                         .id("settings-done-data")
                         .cursor_pointer()
                         .on_click(click(cx, |view, _, window, cx| {

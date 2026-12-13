@@ -53,13 +53,15 @@ CI 上的做法是装 Windows SDK（`choco install windows-sdk-10.0` 或 msbuild
 | 指标 | 结果 |
 |---|---|
 | 进程数 | **1** |
-| 开窗内存 | 私有工作集 **12.7 MB**（任务管理器「内存」列）/ 总工作集 51.4 MB / 提交 83.9 MB |
-| 关到托盘（窗口销毁 + 切 headless） | 私有工作集 **7.3 MB** / 提交 **12.2 MB**（可见时是 95 MB） |
+| 开窗（仅主窗口） | 私有工作集 **12.7 MB**（任务管理器「内存」列）/ 总工作集 51.4 MB / 提交 83.9 MB |
+| 开窗（主窗口 + 设置页，v1.2.1 实测） | 私有工作集 **19.8 MB** / 总工作集 62.8 MB / 提交 178.5 MB |
+| 关窗 → 常驻（v1.2.1，**任何关闭顺序**） | 私有工作集 **3.8–4.3 MB** / 总工作集 10.2–10.6 MB / 提交 **17.0 MB**（+2 s 掉工作集，+6 s 掉提交） |
+| 关窗 → 常驻（v1.2.0，只要开过设置页） | 私有工作集 **61 MB** / 提交 **132 MB 不回落** ← 本次修的缺陷 |
 | 从托盘再打开 | 按上次的位置/大小重建窗口，提交回到 ~79 MB |
 | 开机自启（托盘模式，完全没有窗口） | 提交 **8.6 MB** / 工作集 25 MB —— 不初始化 D3D，第一次点托盘才建窗 |
 | 隐藏后 CPU | **0.08 s / 30 s**（约 0.3% 单核；隐藏时不再每秒重绘） |
-| 启动到窗口可见 | **486 ms**（3 次中位数） |
-| release 体积 | **13.8 MB**（v1.1.0，静态 CRT 单文件；`lto=true, codegen-units=1, opt-level=s`） |
+| 启动到窗口可见 | **486 ms**（3 次中位数；v1.2.1 复测 319–724 ms） |
+| release 体积 | **13.9 MB**（v1.2.1，静态 CRT 单文件；`lto=true, codegen-units=1, opt-level=s`） |
 | release 构建耗时 | **8 分 22 秒**（全量）；关 LTO 为 3 分 48 秒 / 34.5 MB |
 | debug 构建耗时 | 首次全量约 25 秒（增量 5~10 秒） |
 | 运行时依赖 | **全部是系统 DLL**（kernel32/d3d11/dwrite/dcomp/icuuc…），无 VC++ 运行库、无 MinGW 动态库，单文件即可分发 |
@@ -99,6 +101,41 @@ CI 上的做法是装 Windows SDK（`choco install windows-sdk-10.0` 或 msbuild
 > 另外 `tick` 在隐藏时不再 `notify()`，避免每秒重排一帧（重绘会带着文本排版缓存长）。
 
 对照 Tauri 方案（你们之前的 spike）：开窗 401 MB / 8 进程、关窗残留 188 MB、安装包 3.2 MB。
+
+## 窗口关闭策略（v1.2.1 重做）
+
+`App::request_windowing()` 的源码约束：**只要 `windows` 非空就拒绝切换**
+（`cannot switch windowing modes while windows are open`），隐藏窗口也算。老实现里
+设置页关闭 = `SW_HIDE`（为了「再开秒开」），于是本次运行只要开过设置页，主窗口收进
+托盘后就永远切不到 headless —— 工作集卡在 61 MB、提交卡在 132 MB，用户看到的就是
+「关了窗口内存还不降，走一遍托盘 → 设置 → 完成才降到 3 MB」。
+
+现在所有关闭路径都收敛到 `window_policy::decide()` 一张判定表（纯函数，带单测）：
+
+| 关的是 | 条件 | 动作 |
+|---|---|---|
+| 设置页 | 主窗口还在 | 只销毁自己（主窗口继续用它已经 attach 的 GPU） |
+| 设置页 | 主窗口已收进托盘 | 全部销毁 → 切 headless → `enter_background()` |
+| 主窗口 | 设置「最小化到托盘」 | 主窗口 + 设置页**一起销毁** → 切 headless |
+| 主窗口 | 设置「直接退出」 | 退出进程 |
+
+配套两处：
+
+- **系统关闭也要走同一条路**：`boot::hook_settings_close` 给设置窗口挂了
+  `on_window_should_close`，Alt+F4 / 任务栏关闭不再绕过 `close_settings`
+  （以前会留下陈旧的 `settings_window` 记录、也不切 headless）。
+- **第二次双击 exe 能唤出窗口**：`system/wake.rs` 用命名事件
+  `Local\AutoSignBJMF_ShowWindow`。常驻实例开线程 `WaitForSingleObject`，收到就
+  往托盘命令通道塞一条 `Open`（托盘模式也能建窗）；第二个实例 `SetEvent` 后静默退出。
+  之前按标题 `FindWindow`，主窗口销毁后根本找不到，只会弹一个「请去托盘里找」的提示框。
+
+回归用 `_tools/mem_qa.py`（把 exe 复制到临时目录、用假 data/ 跑 5 个关闭/唤醒场景）：
+
+```bash
+python rust/_tools/mem_qa.py                       # 默认 dist/AutoSignBJMF-rs.exe
+python rust/_tools/mem_qa.py <path-to-exe>
+# 期望：18/18 通过；关窗后 内存(专用WS) 3.8–4.3 MB / 总WS ~10.5 MB / 提交 →17 MB
+```
 
 > 早前那次「LTO 跑了 50 分钟没出结果」是残留 `rustc` 进程挂死（CPU 0.45 秒），不是 LTO 本身慢。
 > 重跑后 8 分 22 秒完成，这个数字才是可引用的。
@@ -473,6 +510,7 @@ QA 用的环境变量（只影响开发，不影响正常使用）：
 
 | 脚本 | 用途 |
 |---|---|
+| `_tools/mem_qa.py [exe]` | **关窗内存 / 唤醒事件回归**：5 个场景（含 Alt+F4、点 ✕、`--tray` 唤醒）<br>用临时副本 + 假 data/，不会碰真实账号目录 |
 | `_tools/shot.py <标题> <out.png>` | 不用 Pillow 的窗口截图（ctypes + 自写 PNG） |
 | `_tools/tray_zoom.py x y w h scale out.png` | 放大屏幕某块，用来核托盘图标 |
 | `_tools/dialog_test.py` | 断言文件对话框打开时主窗口仍响应 |

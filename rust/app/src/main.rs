@@ -27,6 +27,7 @@ mod state;
 mod system;
 mod theme;
 mod ui;
+mod window_policy;
 
 use std::sync::Arc;
 
@@ -56,7 +57,13 @@ fn main() {
     };
     if !skip_single && _guard.as_ref().map(|guard| guard.is_none()).unwrap_or(false) {
         #[cfg(debug_assertions)]
-        eprintln!("{WINDOW_TITLE} 已经在运行，请从托盘图标打开。");
+        eprintln!("{WINDOW_TITLE} 已经在运行，已通知它把主窗口叫到前台。");
+        // 先走命名事件：常驻实例可能已经把窗口销毁了（收进托盘 / --tray 模式），
+        // 那种状态按标题根本找不到窗口，只有事件能把它叫出来。
+        if system::wake::signal(system::wake::EVENT_NAME) {
+            return;
+        }
+        // 事件不存在（老版本实例 / 被安全软件拦）：退回「找窗口 → 弹提示」
         if !system::win::activate_window_by_title(WINDOW_TITLE) {
             // 窗口找不到（可能已被隐藏/最小化到托盘），至少给用户一个看得见的提示
             system::win::message_box(
@@ -118,6 +125,27 @@ fn main() {
     // 这样开机那一刻不会初始化 D3D，第一次点托盘才建窗。
     let tray_only = std::env::var_os("AUTOSIGN_TRAY_ONLY").is_some()
         || std::env::args().any(|arg| arg == "--tray" || arg == "--silent");
+
+    // 唤醒监听：第二次双击 exe 的进程会 SetEvent，这里收到就当一次「托盘打开」，
+    // 复用同一条已经验证过的通道（托盘模式建窗 / 正常模式显示或重建主窗口）。
+    // 必须建在 Runtime 之后、窗口之前：托盘模式下没有窗口也要能收到。
+    if let Some(wake) = system::wake::create(system::wake::EVENT_NAME) {
+        let runtime = runtime.clone();
+        let spawned = std::thread::Builder::new()
+            .name("bjmf-wake".into())
+            .spawn(move || loop {
+                if !system::wake::wait(&wake, u32::MAX) {
+                    break;
+                }
+                crate::ui_debug("wake: 收到第二次启动的唤醒");
+                runtime.send_tray_command(system::tray::TrayCommand::Open);
+            });
+        if let Err(error) = spawned {
+            crate::ui_debug(&format!("wake: 监听线程起不来：{error}"));
+        }
+    } else {
+        crate::ui_debug("wake: 事件创建失败，第二次启动只能退回找窗口 / 弹提示");
+    }
 
     let mut app = application().with_assets(Assets);
     if tray_only {

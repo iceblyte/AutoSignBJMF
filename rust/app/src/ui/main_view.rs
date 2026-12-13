@@ -31,6 +31,7 @@ use gpui_kit::component::IconName;
 use crate::state::{mask_key, AccountStatus, AppState, LogKind, PillTone};
 use crate::theme::*;
 use crate::ui::widgets::*;
+use crate::window_policy::{decide, role_of, CloseAction, WindowRole};
 
 /// 需要读写草稿的字段。
 ///
@@ -111,6 +112,11 @@ pub struct AppView {
     pub close_hint_muted: bool,
     /// 用户点了关闭按钮（由窗口回调置位，界面下一帧消费）
     pub close_signal: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// 系统关闭设置窗口（Alt+F4 / 任务栏）时置位：走与「完成 / ✕ / Esc」同一条路。
+    ///
+    /// 之前设置窗口没有 `should_close` 钩子，系统关闭会绕过 `close_settings`：
+    /// 窗口被平台拆了、`settings_window` 留成陈旧 id，也不切 headless（内存卡住）。
+    pub settings_close_signal: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// 生成下拉选项文本：`number_labels(1, 10, 1, 0)` → ["1".."10"]，
@@ -200,19 +206,9 @@ impl AppView {
                     cx.background_executor()
                         .timer(std::time::Duration::from_secs(5))
                         .await;
-                    // 先把设置窗口关掉（现在是隐藏，不再销毁）
+                    // 先把设置窗口关掉（走真实路径：销毁，不再隐藏）
                     let _ = this.update(cx, |view, cx| {
-                        if let Some(id) = view.settings_window {
-                            if let Some(handle) = cx
-                                .windows()
-                                .into_iter()
-                                .find(|handle| handle.window_id() == id)
-                            {
-                                let _ = handle.update(cx, |_, window, _| {
-                                    crate::system::win::hide_window(window);
-                                });
-                            }
-                        }
+                        view.on_settings_close_requested(cx);
                         cx.notify();
                     });
                     let _ = this.update(cx, |view, cx| {
@@ -448,6 +444,7 @@ impl AppView {
             titled_windows: Default::default(),
             close_hint_muted: false,
             close_signal: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            settings_close_signal: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
 
         // 让主窗口的根节点拿到初始焦点：这样 Esc / Ctrl+Enter 在「还没点过任何控件」时也能用
@@ -492,18 +489,10 @@ impl AppView {
                     .timer(std::time::Duration::from_millis(3000))
                     .await;
                 let _ = this.update(cx, |view, cx| {
-                    if let Some(id) = view.settings_window {
-                        if let Some(handle) =
-                            cx.windows().into_iter().find(|h| h.window_id() == id)
-                        {
-                            let _ = handle.update(cx, |_, window, _| {
-                                crate::system::win::hide_window(window);
-                            });
-                        }
-                    }
+                    view.on_settings_close_requested(cx);
                     cx.notify();
                 });
-                crate::ui_debug("SCENE: 2 settings hidden");
+                crate::ui_debug("SCENE: 2 settings closed");
 
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(3000))
@@ -802,6 +791,15 @@ impl AppView {
                 }
             }
         }
+        // 设置页的系统关闭（Alt+F4 / 任务栏）在这一拍消费：和点 ✕ / Esc / 「关闭」同一条路。
+        // 必须先于主窗口那条判断处理：两扇窗口都可能被系统关，别互相顶掉。
+        if self
+            .settings_close_signal
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            crate::ui_debug("settings_close_signal: 收到系统关闭设置页");
+            self.on_settings_close_requested(cx);
+        }
         // 关窗兜底：系统关窗（Alt+F4 / 任务栏关闭）没有 Window 引用，
         // 由 main.rs 的 should_close 回调置标志，这里收尾。
         // 点 ✕ 与 Esc 已经在 request_close 里当场处理，不会走到这里。
@@ -820,7 +818,7 @@ impl AppView {
                 crate::ui_debug("close_signal: 忽略（窗口本来就不在 / 已是托盘态）");
             } else if self.state.settings.minimize_to_tray {
                 // 系统关窗（Alt+F4 / 任务栏关闭）拿不到 Window 引用：
-                // 按句柄收主窗口，和点 ✕ 走同一条路（只收主窗口，设置页留着）
+                // 按句柄收主窗口，和点 ✕ 走同一条路（设置页一并销毁）
                 self.collapse_main_by_handle(cx);
                 // 关闭就是安静地收到托盘：已经有托盘图标和日志，不再弹提示窗
             } else {
@@ -976,6 +974,12 @@ impl AppView {
                             crate::system::win::remember_settings_window(window);
                         });
                     }
+                    // 系统关闭（Alt+F4 / 任务栏）也要走「完成 / ✕ / Esc」那条路：
+                    // 否则窗口被平台拆掉、记录留成陈旧 id，而且不切 headless。
+                    if let Ok(signal) = this.update(cx, |view, _| view.settings_close_signal.clone())
+                    {
+                        crate::boot::hook_settings_close(handle, signal, cx);
+                    }
                     crate::ui_debug("open_settings: created ok");
                     // 设置窗口现在也是客户端装饰（标题栏自绘），不用再刷 DWM 深色标题栏
                     let _ = this.update(cx, |view, cx| {
@@ -998,51 +1002,133 @@ impl AppView {
         .detach();
     }
 
-    /// 关闭设置窗口（设置页里的「完成」与标题栏 ✕ 都走这里）。
+    /// 关闭设置窗口：自绘 ✕ / Esc / 页内「关闭」都走这里，系统关闭也会汇进来。
+    ///
+    /// 语义见 `window_policy::decide`：
+    /// - 主窗口还在 → **销毁**设置窗口，主窗口继续用它已经 attach 的 GPU；
+    /// - 主窗口已收进托盘 → 这是最后一个窗口，销毁它并切 headless、把工作集让出去。
+    ///
+    /// 以前这里是 `hide_window()`（为了「再开秒开」）。代价是：隐藏窗口让平台一直停在
+    /// windowed —— gpui 的 `request_windowing()` 只要还有**任何**窗口就拒绝切换，
+    /// 于是「关掉主窗口后内存下不来」（用户实测 20+ MB，本机复现 61 MB）。
     pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let id = window.window_handle().window_id();
-        let main_exists = self
-            .main_window_id
-            .map(|main| {
-                main != id && cx.windows().into_iter().any(|handle| handle.window_id() == main)
-            })
-            .unwrap_or(false);
+        // 记录过期（或窗口先被系统摘掉）时也要能关：只要不是主窗口就按设置页处理，
+        // 否则「完成」会变成点了没反应 —— 这是修过的老 bug，别退回去。
+        let role = match role_of(id, self.main_window_id, self.settings_window) {
+            WindowRole::Unknown if self.main_window_id != Some(id) => WindowRole::Settings,
+            role => role,
+        };
+        let main_exists = self.main_window_exists(cx);
+        let action = decide(role, self.state.settings.minimize_to_tray, main_exists);
         crate::ui_debug(&format!(
-            "close_settings: id={:?} main={:?} settings={:?} main_exists={main_exists} hidden={}",
-            id, self.main_window_id, self.settings_window, self.main_hidden
+            "close_settings: id={id:?} role={role:?} action={action:?} main_exists={main_exists} hidden={}",
+            self.main_hidden
         ));
-        // 判据用「这不是主窗口」：记录万一过期，「完成」按钮就会变成点了没反应，
-        // 所以这里以事实为准（同一 id 必然是当前这个窗口，不算主窗口）。
-        if self.main_window_id == Some(id) && main_exists {
-            self.state.log(
-                LogKind::Warn,
-                "关闭设置窗口被忽略：当前是主窗口".to_string(),
-            );
-            cx.notify();
+
+        match action {
+            CloseAction::DestroySelf => {
+                // 记录先清：`remove_window()` 之后平台会再抛一次 should_close，
+                // 那一拍不该再找到这扇窗口。
+                self.settings_window = None;
+                self.titled_windows.remove(&id);
+                self.settings_close_signal
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                crate::system::win::forget_settings_window();
+                window.remove_window();
+                // 主窗口还在：把它叫到前台。最小化的主窗口**不**替用户还原 ——
+                // 关一扇设置页顺手把最小化的主窗口弹出来，比不激活更烦人。
+                crate::system::win::focus_main_window_quietly();
+            }
+            CloseAction::DestroyAllThenBackground => {
+                self.settings_window = None;
+                self.titled_windows.remove(&id);
+                self.settings_close_signal
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                crate::system::win::forget_settings_window();
+                // 当前窗口必须用 `&mut Window` 标记（在它自己的 update 里拿不到句柄）
+                window.remove_window();
+                self.go_headless_when_empty(cx);
+            }
+            CloseAction::Ignore => {
+                self.state.log(
+                    LogKind::Warn,
+                    "关闭设置窗口被忽略：当前是主窗口".to_string(),
+                );
+            }
+            CloseAction::ExitProcess => {}
+        }
+        cx.notify();
+    }
+
+    /// 主窗口此刻是否还活着（记录里的 id 仍对应一个真实窗口）。
+    fn main_window_exists(&self, cx: &mut Context<Self>) -> bool {
+        self.main_window_id
+            .map(|main| {
+                cx.windows()
+                    .into_iter()
+                    .any(|handle| handle.window_id() == main)
+            })
+            .unwrap_or(false)
+    }
+
+    /// 销毁还挂着的设置窗口（主窗口收进托盘时一并收）。
+    ///
+    /// 用句柄 + `remove_window()`：调用点可能正处在主窗口的 update 里，不能再 borrow
+    /// 同一个 `AppView`，所以闭包只碰窗口本身。
+    fn destroy_settings_window(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.settings_window.take() else {
+            return;
+        };
+        if self.main_window_id == Some(id) {
+            // 记录串味（不该发生）：不动它，交给下次 open_settings 的过期检查
             return;
         }
-        // 主窗口还在：设置窗口只是藏起来（再打开时秒开）。
-        // 主窗口已经销毁（隐藏即销毁那条路）：设置窗口就是最后一个窗口，
-        // 一并销毁并切 headless，别让 GPU 资源为它留着。
-        if !main_exists {
+        if let Some(handle) = cx
+            .windows()
+            .into_iter()
+            .find(|handle| handle.window_id() == id)
+        {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
+        self.settings_close_signal
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        crate::system::win::forget_settings_window();
+    }
+
+    /// 系统关闭设置窗口（Alt+F4 / 任务栏）时由 tick 消费：和点 ✕ 完全同一条路。
+    fn on_settings_close_requested(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.settings_window else {
+            return;
+        };
+        let Some(handle) = cx
+            .windows()
+            .into_iter()
+            .find(|handle| handle.window_id() == id)
+        else {
+            // 窗口已经不在了：只清记录，别把「没有窗口」当成一次真实关闭
             self.settings_window = None;
+            self.titled_windows.remove(&id);
             crate::system::win::forget_settings_window();
-            // 当前这个窗口必须用 `&mut Window` 标记（见 collapse_to_tray 的注释），
-            // 否则 `handle.update()` 在它自己的 update 里拿不到窗口，会"点了没反应"
-            window.remove_window();
-            self.destroy_all_windows(cx);
             return;
+        };
+        // 这里拿不到 `&mut Window`：在自己的窗口 update 之外，只能走句柄。
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
+        self.after_settings_removed(cx);
+    }
+
+    /// 设置窗口已经销毁之后的收尾：主窗口还在就激活它，不在就切 headless。
+    fn after_settings_removed(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.settings_window.take() {
+            self.titled_windows.remove(&id);
         }
-        crate::system::win::hide_window(window);
-        // 两个窗口都藏起来 = 完全在后台，这时候再让内存
-        if self.main_hidden {
-            crate::system::win::enter_background();
-        }
-        // 隐藏后把前台交还主窗口：否则 gpui 可能仍把激活留在被隐藏的设置窗口上，
-        // 主窗口看起来"点不动"（事件进不来）。
-        // 但主窗口若本来就在托盘里藏着，就别把它叫出来。
-        if !self.main_hidden {
-            crate::system::win::show_main_window();
+        crate::system::win::forget_settings_window();
+        let main_exists = self.main_window_exists(cx);
+        if main_exists {
+            crate::system::win::focus_main_window_quietly();
+        } else {
+            crate::ui_debug("settings closed: 已无窗口，切 headless");
+            self.go_headless_when_empty(cx);
         }
         cx.notify();
     }
@@ -1139,32 +1225,34 @@ impl AppView {
 
     /// 关窗：按设置决定「收进托盘」还是「直接退出」，并且**当场**执行。
     ///
+    /// 判定收敛在 `window_policy::decide`；这里只执行。
     /// 原来是把 `close_signal` 置位、等下一次 tick 才隐藏 —— tick 是 1 秒一次，
     /// 于是点 ✕ 之后窗口最多要等一秒才消失，看起来就是「点了没反应」。
     pub fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.state.settings.minimize_to_tray {
-            self.collapse_to_tray(window, cx);
-        } else {
-            std::process::exit(0);
+        match decide(WindowRole::Main, self.state.settings.minimize_to_tray, true) {
+            CloseAction::DestroyAllThenBackground => self.collapse_to_tray(window, cx),
+            CloseAction::ExitProcess => std::process::exit(0),
+            other => crate::ui_debug(&format!("request_close: 未处理的动作 {other:?}")),
         }
     }
 
-    /// 收进托盘 = **销毁主窗口**，然后把 GPU 还回去。
+    /// 收进托盘 = **销毁全部窗口**（主窗口 + 设置页），然后把 GPU 还回去。
+    ///
+    /// 为什么设置页也要一起销毁（用户确认的行为）：只要还剩**任何**窗口 —— 包括
+    /// `SW_HIDE` 掉、看不见的 —— gpui 的 `request_windowing(Headless)` 就拒绝切换，
+    /// D3D 设备放不掉，内存也就下不来。留一扇看不见的窗口既没意义、又吃内存。
     ///
     /// 为什么不只是 `ShowWindow(SW_HIDE)`：设备、字形图集、交换链都挂在窗口上，
-    /// 藏着不放要占 80 MB 提交。销毁后重建的代价是第一次点托盘多几百毫秒，
-    /// 换来的是常驻期间只剩调度线程 + 托盘图标（实测提交 8.6 MB）。
-    ///
-    /// 注意只收**主窗口**：设置窗口要是还开着，说明用户正看着它，
-    /// 这时候把它一起关掉会显得像"程序崩了"。等设置窗口自己也关掉，
-    /// 才真的没有窗口、才切 headless。
+    /// 藏着不放要占几十 MB 提交。销毁后重建的代价是第一次点托盘多几百毫秒，
+    /// 换来的是常驻期间只剩调度线程 + 托盘图标（实测工作集 3.6 MB）。
     pub fn collapse_to_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let id = window.window_handle().window_id();
         // 位置/大小先记住：最大化也要能还原
         self.saved_bounds = Some(window.window_bounds());
         self.main_hidden = true;
-        self.state
-            .log(LogKind::Info, "窗口已收到托盘，签到继续在后台运行");
+        self.state.log(
+            LogKind::Info,
+            "窗口已收到托盘（设置页一并收起），签到继续在后台运行",
+        );
 
         // 弹窗挂在窗口上，销毁前先关掉，别留下半截状态
         window.close_dialog(cx);
@@ -1172,75 +1260,33 @@ impl AppView {
         // 再走 `handle.update()` 会拿不到窗口（App 已经把 Box<Window> take 走了），
         // 表现为"点了关闭但窗口还在"。
         window.remove_window();
-
-        let others = cx
-            .windows()
-            .into_iter()
-            .filter(|handle| handle.window_id() != id)
-            .count();
-        crate::ui_debug(&format!(
-            "collapse: 主窗口已收进托盘，其余窗口 {others} 个"
-        ));
-        if others == 0 {
-            self.go_headless_when_empty(cx);
-        }
+        // 设置页如果还开着，一起销毁：留着它就切不到 headless
+        self.destroy_settings_window(cx);
+        crate::ui_debug("collapse: 主窗口已收进托盘，设置页（若有）一并销毁");
+        self.go_headless_when_empty(cx);
     }
 
     /// 系统关窗（Alt+F4 / 任务栏关闭）走这里：没有 `&mut Window`，按句柄收主窗口。
     pub fn collapse_main_by_handle(&mut self, cx: &mut Context<Self>) {
-        let Some(main) = self.main_window_id else {
-            self.go_headless_when_empty(cx);
-            return;
-        };
         self.main_hidden = true;
-        self.state
-            .log(LogKind::Info, "窗口已收到托盘，签到继续在后台运行");
-        if let Some(handle) = cx
-            .windows()
-            .into_iter()
-            .find(|handle| handle.window_id() == main)
-        {
-            if let Ok(bounds) = handle.update(cx, |_, window, _| window.window_bounds()) {
-                self.saved_bounds = Some(bounds);
-            }
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
-        }
-        let others = cx
-            .windows()
-            .into_iter()
-            .filter(|handle| handle.window_id() != main)
-            .count();
-        if others == 0 {
-            self.go_headless_when_empty(cx);
-        }
-    }
-
-    /// 销毁所有窗口，窗口数归零后切 headless。
-    pub fn destroy_all_windows(&mut self, cx: &mut Context<Self>) {
-        let ids: Vec<WindowId> = cx
-            .windows()
-            .into_iter()
-            .map(|handle| handle.window_id())
-            .collect();
-        for id in ids {
-            let Some(handle) = cx
+        self.state.log(
+            LogKind::Info,
+            "窗口已收到托盘（设置页一并收起），签到继续在后台运行",
+        );
+        if let Some(main) = self.main_window_id {
+            if let Some(handle) = cx
                 .windows()
                 .into_iter()
-                .find(|handle| handle.window_id() == id)
-            else {
-                continue;
-            };
-            // 主窗口的位置/大小要记住（最大化也能还原），下次从托盘重建时摆回原处
-            if Some(id) == self.main_window_id {
+                .find(|handle| handle.window_id() == main)
+            {
+                // 位置/大小要记住（最大化也能还原），下次从托盘重建时摆回原处
                 if let Ok(bounds) = handle.update(cx, |_, window, _| window.window_bounds()) {
                     self.saved_bounds = Some(bounds);
                 }
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
             }
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
-        self.settings_window = None;
-        crate::system::win::forget_settings_window();
-        crate::ui_debug("collapse: 已请求销毁全部窗口");
+        self.destroy_settings_window(cx);
         self.go_headless_when_empty(cx);
     }
 
@@ -1269,7 +1315,17 @@ impl AppView {
                     // （实测：不裁 ~50 MB，裁完 ~10 MB；提交量本来就会在几秒内掉到 17 MB）。
                     crate::system::win::enter_background();
                 }
-                Err(error) => crate::ui_debug(&format!("collapse: 切 headless 失败 {error}")),
+                Err(error) => {
+                    let text = error.to_string();
+                    if text.contains("already headless") {
+                        // 两条关闭路径（关主窗口 / 关设置页）都会来收尾，后到的那条会
+                        // 撞上「已经是 headless」—— 这不算失败，补一次工作集裁剪即可。
+                        crate::ui_debug("collapse: 已经是 headless，只裁工作集");
+                        crate::system::win::enter_background();
+                    } else {
+                        crate::ui_debug(&format!("collapse: 切 headless 失败 {text}"));
+                    }
+                }
             }
         })
         .detach();
