@@ -65,8 +65,8 @@
 
 | 文件 | 适合 | 数据放在 |
 | --- | --- | --- |
-| `AutoSignBJMF-portable-v1.3.2.zip` | **推荐**。解压到任意目录（U 盘也行），配置跟着文件夹走 | exe 同级 `data\` |
-| `AutoSignBJMF-v1.3.2.exe` | 只想放一个文件在桌面 | `C:\Users\<用户名>\AutoSignBJMF\` |
+| `AutoSignBJMF-portable-v1.3.3.zip` | **推荐**。解压到任意目录（U 盘也行），配置跟着文件夹走 | exe 同级 `data\` |
+| `AutoSignBJMF-v1.3.3.exe` | 只想放一个文件在桌面 | `C:\Users\<用户名>\AutoSignBJMF\` |
 
 判断规则很简单：**exe 旁边有没有 `data\` 目录**。有就是便携模式，没有就写用户目录。
 

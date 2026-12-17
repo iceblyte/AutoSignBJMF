@@ -101,6 +101,15 @@ fn main() {
     // 开机自启：注册表是**本机**的，设置是跟着 data 目录走的（便携版会换机器、
     // 换盘符），所以每次启动按设置对齐一次。不这样做就会出现「界面显示已开启、
     // 开机其实没起来」——老版本只在注册表已有值时才改写，正是这个问题。
+    //
+    // 1.3.0 之前的 Run 项会让登录时先拉起旧副本（数据写进用户目录、还可能占住
+    // 单实例锁），升级后顺手清掉。
+    if system::autostart::remove_legacy_run_entry() {
+        state.log(
+            state::LogKind::Info,
+            "开机自启：已清理旧版注册表启动项（HKCU Run）",
+        );
+    }
     match system::autostart::sync(state.settings.autostart) {
         system::autostart::Synced::Written => state.log(
             state::LogKind::Info,

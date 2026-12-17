@@ -29,6 +29,10 @@ use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, HKEY_CURRENT_USER, KEY_SET_VALUE,
+};
 
 /// 快捷方式文件名。
 pub const SHORTCUT_NAME: &str = "AutoSignBJMF.lnk";
@@ -38,6 +42,36 @@ pub const LAUNCH_ARGUMENTS: &str = "--tray";
 
 /// 启动文件夹相对 `%APPDATA%` 的路径。
 const STARTUP_SUBPATH: &str = r"Microsoft\Windows\Start Menu\Programs\Startup";
+
+/// 1.3.0 之前写注册表启动项用的键与值名。
+const LEGACY_RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const LEGACY_RUN_VALUE: &str = "AutoSignBJMF";
+
+/// 删掉旧版本留在 `HKCU\...\Run` 里的启动项；删到了返回 `true`。
+///
+/// 1.3.0 起自启改成了开始菜单快捷方式，但旧版写下的 Run 项不会自己消失。
+/// 登录时它会先把旧副本拉起来（旧副本旁边没有 `data\`，数据会写进用户目录），
+/// 而且它能抢先占住单实例锁。启动时顺手清掉，避免升级后出现两套数据。
+pub fn remove_legacy_run_entry() -> bool {
+    let subkey: Vec<u16> = LEGACY_RUN_KEY.encode_utf16().chain(Some(0)).collect();
+    let value: Vec<u16> = LEGACY_RUN_VALUE.encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        let mut key = std::mem::zeroed();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            KEY_SET_VALUE,
+            &mut key,
+        ) != ERROR_SUCCESS
+        {
+            return false;
+        }
+        let status = RegDeleteValueW(key, value.as_ptr());
+        RegCloseKey(key);
+        status == ERROR_SUCCESS
+    }
+}
 
 /// 给定 `%APPDATA%`，算出启动文件夹。抽成纯函数方便测试。
 pub fn startup_dir_from(appdata: &Path) -> PathBuf {

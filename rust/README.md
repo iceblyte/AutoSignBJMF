@@ -507,6 +507,11 @@ RUSTFLAGS="-C target-feature=+crt-static" cargo build --release -p bjmf-app --ta
 - 非 Scoop 副本（开发版 / 便携版）不再抢走 Scoop 安装的启动项
 - `is_scoop_install` 支持自定义 Scoop 根目录下的版本目录
 
+### v1.3.3：清理旧版注册表启动项
+
+- 启动时自动删除 1.3.0 之前留下的 `HKCU\...\Run\AutoSignBJMF`，
+  避免登录时被旧副本抢先启动、把数据写进 `%USERPROFILE%\AutoSignBJMF`
+
 ### 本地运行
 
 ```bash
