@@ -109,6 +109,10 @@ fn main() {
         system::autostart::Synced::Removed => {
             state.log(state::LogKind::Info, "开机自启：已从开始菜单启动文件夹移除")
         }
+        system::autostart::Synced::Kept => state.log(
+            state::LogKind::Info,
+            "开机自启：现有快捷方式由 Scoop 安装管理，本副本未覆盖",
+        ),
         system::autostart::Synced::Failed => state.log(
             state::LogKind::Warn,
             "开机自启：创建开始菜单启动快捷方式失败（可能被安全软件拦住）",

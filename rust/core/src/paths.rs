@@ -22,16 +22,79 @@ pub struct Paths {
     portable: bool,
 }
 
+/// 识别 Scoop 布局：`<root>\apps\<app>\<version|current>\<exe>`。
+///
+/// 返回 `(root, app_dir, install_dir)`；根目录必须带 Scoop 的 `shims\` 或
+/// `persist\`，避免把普通目录误判成 Scoop。
+fn scoop_parts(exe: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
+    let install_dir = exe.parent()?;
+    let app_dir = install_dir.parent()?;
+    let apps_dir = app_dir.parent()?;
+    if !apps_dir
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("apps"))
+    {
+        return None;
+    }
+    let root = apps_dir.parent()?;
+    if !(root.join("shims").is_dir() || root.join("persist").is_dir()) {
+        return None;
+    }
+    Some((
+        root.to_path_buf(),
+        app_dir.to_path_buf(),
+        install_dir.to_path_buf(),
+    ))
+}
+
+/// Scoop 版的数据目录：`<root>\persist\<app>\data`。
+///
+/// 正常情况下 Scoop 会在安装目录里建一个 `data` junction 指到这里；
+/// 但清单漏写 `persist`、junction 被清理工具删掉、或旧版本安装时，
+/// 光看 exe 旁边有没有 `data/` 就会误判成非便携模式。
+pub fn scoop_persist_dir(exe: &Path) -> Option<PathBuf> {
+    let (root, app_dir, _) = scoop_parts(exe)?;
+    let app_name = app_dir.file_name()?;
+    Some(root.join("persist").join(app_name).join("data"))
+}
+
+/// Scoop 版稳定的 exe 路径：把版本目录换成 `current` junction。
+///
+/// 自启快捷方式必须指向 `current`，否则 `scoop update` 删掉旧版本目录后
+/// 快捷方式就指向一个不存在的文件。已经在 `current` 下则返回 `None`。
+pub fn scoop_current_exe(exe: &Path) -> Option<PathBuf> {
+    let (_, app_dir, install_dir) = scoop_parts(exe)?;
+    if install_dir
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("current"))
+    {
+        return None;
+    }
+    let current = app_dir.join("current");
+    if !current.is_dir() {
+        return None;
+    }
+    Some(current.join(exe.file_name()?))
+}
+
 impl Paths {
     /// 纯函数版：给定 exe 目录与用户主目录，算出数据目录。
     ///
-    /// 抽成纯函数是为了能测：调用方在测试里传临时目录，不碰真实用户目录。
+    /// 顺序：exe 同级 `data/`（便携）→ Scoop `persist\<app>\data` →
+    /// `%USERPROFILE%\AutoSignBJMF`。抽成纯函数是为了能测。
     pub fn resolve(exe_dir: &Path, home: &Path) -> Self {
         let portable_dir = exe_dir.join("data");
         if portable_dir.is_dir() {
             Self {
                 root: portable_dir,
                 portable: true,
+            }
+        } else if let Some(persist) = scoop_persist_dir(&exe_dir.join("AutoSignBJMF.exe")) {
+            // Scoop 安装：即使 data junction 缺失也认 persist 目录，
+            // 不能回退到用户目录，否则同一份程序会出现两套数据。
+            Self {
+                root: persist,
+                portable: false,
             }
         } else {
             Self {
@@ -170,6 +233,54 @@ mod tests {
         assert!(!paths.is_portable());
         assert_eq!(paths.root(), home.join(APP_NAME).as_path());
         assert_eq!(paths.settings_file(), home.join(APP_NAME).join("settings.json"));
+    }
+
+    #[test]
+    fn scoop_布局用持久化目录() {
+        let root = sandbox("scoop/root");
+        fs::create_dir_all(root.join("shims")).unwrap();
+        let data = root.join("persist").join("autosignbjmf").join("data");
+        fs::create_dir_all(&data).unwrap();
+        let exe_dir = root.join("apps").join("autosignbjmf").join("1.3.1");
+        fs::create_dir_all(&exe_dir).unwrap();
+        let home = sandbox("scoop/home");
+
+        // 安装目录里没有 data junction，也必须认 persist，不能落到用户目录
+        let paths = Paths::resolve(&exe_dir, &home);
+        assert!(!paths.is_portable());
+        assert_eq!(paths.root(), data.as_path());
+    }
+
+    #[test]
+    fn 版本目录换成_current_以便跨更新() {
+        let root = sandbox("scoop-current/root");
+        fs::create_dir_all(root.join("shims")).unwrap();
+        let app = root.join("apps").join("autosignbjmf");
+        let version = app.join("1.3.1");
+        fs::create_dir_all(&version).unwrap();
+        fs::create_dir_all(app.join("current")).unwrap();
+
+        assert_eq!(
+            scoop_current_exe(&version.join("AutoSignBJMF.exe")),
+            Some(app.join("current").join("AutoSignBJMF.exe"))
+        );
+        // 已经在 current 下，不需要改
+        assert_eq!(
+            scoop_current_exe(&app.join("current").join("AutoSignBJMF.exe")),
+            None
+        );
+    }
+
+    #[test]
+    fn 缺少_scoop_标记时不误判() {
+        let root = sandbox("not-scoop/root");
+        let exe_dir = root.join("apps").join("autosignbjmf").join("1.3.1");
+        fs::create_dir_all(&exe_dir).unwrap();
+        let home = sandbox("not-scoop/home");
+
+        let paths = Paths::resolve(&exe_dir, &home);
+        assert_eq!(paths.root(), home.join(APP_NAME).as_path());
+        assert_eq!(scoop_current_exe(&exe_dir.join("AutoSignBJMF.exe")), None);
     }
 
     #[test]

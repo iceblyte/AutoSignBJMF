@@ -412,9 +412,10 @@ pub fn is_scoop_install(exe: &Path) -> bool {
             return true;
         }
     }
-    // <root>\apps\<app>\current\<exe>
+    // <root>\apps\<app>\<version|current>\<exe>
+    // Scoop 根目录可以自定义（例如 D:\Apps\Scoop\User），不一定是 \scoop\；
+    // 所以这里按目录结构判断，版本目录和 current 都算。
     exe.parent()
-        .filter(|current| current.file_name().is_some_and(|name| name.eq_ignore_ascii_case("current")))
         .and_then(Path::parent)
         .and_then(Path::parent)
         .and_then(Path::file_name)
@@ -549,6 +550,10 @@ mod tests {
         )));
         assert!(is_scoop_install(Path::new(
             r"D:\Apps\Scoop\User\apps\autosignbjmf\current\AutoSignBJMF.exe"
+        )));
+        // 自定义根目录下的版本目录也要认（不依赖 SCOOP 环境变量）
+        assert!(is_scoop_install(Path::new(
+            r"C:\Tools\ScoopRoot\apps\autosignbjmf\1.3.1\AutoSignBJMF.exe"
         )));
         assert!(!is_scoop_install(Path::new(
             r"D:\Portable\AutoSignBJMF\AutoSignBJMF.exe"

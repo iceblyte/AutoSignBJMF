@@ -21,6 +21,8 @@
 
 use std::path::{Path, PathBuf};
 
+use bjmf_core::paths::scoop_current_exe;
+use bjmf_core::update::is_scoop_install;
 use windows::core::{Interface, HSTRING};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER,
@@ -61,6 +63,15 @@ fn current_exe() -> PathBuf {
     std::env::current_exe().unwrap_or_else(|_| PathBuf::from("AutoSignBJMF.exe"))
 }
 
+/// 自启快捷方式应该指向的 exe。
+///
+/// Scoop 安装要指向 `<root>\apps\<app>\current\...`，而不是具体版本目录：
+/// 版本目录会在 `scoop update` 后被删掉，指向它等于下次开机自启失效。
+fn desired_exe() -> PathBuf {
+    let exe = current_exe();
+    scoop_current_exe(&exe).unwrap_or(exe)
+}
+
 /// 启动时对齐的四种结果（外加失败）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Synced {
@@ -72,6 +83,8 @@ pub enum Synced {
     Removed,
     /// 设置里关着，快捷方式本来就没有
     Absent,
+    /// 设置里开着，但现有自启项由 Scoop 安装管理，本副本没有覆盖
+    Kept,
     /// 创建 / 删除快捷方式失败
     Failed,
 }
@@ -81,13 +94,24 @@ pub enum Synced {
 /// 这是升级 / 搬家路径的兜底：
 /// - 换机器、换盘符后旧的快捷方式指向失效 → 改成当前 exe；
 /// - 设置里关着但快捷方式还在 → 删掉。
+///
+/// 启动时自动调用不强制覆盖：如果当前跑的是开发/便携副本，而启动项已经指给
+/// Scoop 安装，就保持不动，避免「开机启动的是另一份 exe、数据跑进用户目录」。
+/// 用户在设置里显式切换时走 `set_enabled`，那是本人意愿，允许覆盖。
 pub fn sync(enabled: bool) -> Synced {
+    sync_with(enabled, false)
+}
+
+fn sync_with(enabled: bool, force: bool) -> Synced {
     let Some(path) = shortcut_path() else {
         return Synced::Failed;
     };
     if enabled {
         if target_is_ours(&path) {
             return Synced::UpToDate;
+        }
+        if !force && has_foreign_scoop_owner(&path) {
+            return Synced::Kept;
         }
         if write_shortcut_to(&path) {
             Synced::Written
@@ -105,6 +129,16 @@ pub fn sync(enabled: bool) -> Synced {
     }
 }
 
+/// 启动项指向的是不是另一个 Scoop 安装（而当前进程不是 Scoop 那份）。
+fn has_foreign_scoop_owner(shortcut: &Path) -> bool {
+    if is_scoop_install(&current_exe()) {
+        return false;
+    }
+    read_shortcut_target(shortcut)
+        .map(|target| is_scoop_install(Path::new(&target)))
+        .unwrap_or(false)
+}
+
 /// 登录后会不会自动启动**这一份**程序。
 ///
 /// 只看快捷方式在不在不够：它可能指向另一份拷贝（换了盘符、挪了位置）。
@@ -115,28 +149,29 @@ pub fn is_active() -> bool {
 }
 
 /// 开启 / 关闭开机自启；返回是否成功。
+///
+/// 用户显式切换时允许覆盖别处的启动项（`force = true`）。
 pub fn set_enabled(enabled: bool) -> bool {
-    match sync(enabled) {
-        Synced::Written | Synced::UpToDate | Synced::Removed | Synced::Absent => true,
+    match sync_with(enabled, true) {
+        Synced::Written | Synced::UpToDate | Synced::Removed | Synced::Absent | Synced::Kept => {
+            true
+        }
         Synced::Failed => false,
     }
 }
 
 fn target_is_ours(shortcut: &Path) -> bool {
     read_shortcut_target(shortcut)
-        .map(|target| same_file(Path::new(&target), &current_exe()))
+        .map(|target| same_text(Path::new(&target), &desired_exe()))
         .unwrap_or(false)
 }
 
-/// 路径比较：大小写不敏感，能解析就先解析。
-fn same_file(left: &Path, right: &Path) -> bool {
-    let normalize = |path: &Path| {
-        std::fs::canonicalize(path)
-            .unwrap_or_else(|_| path.to_path_buf())
-            .to_string_lossy()
-            .replace('/', "\\")
-            .to_lowercase()
-    };
+/// 路径比较：大小写不敏感，不解析 junction。
+///
+/// 故意不做 `canonicalize`：Scoop 的 `current` 和 `1.3.1` 会解析成同一个文件，
+/// 但我们要把老的版本目录写法迁移成 `current`，所以必须按字面比较。
+fn same_text(left: &Path, right: &Path) -> bool {
+    let normalize = |path: &Path| path.to_string_lossy().replace('/', "\\").to_lowercase();
     normalize(left) == normalize(right)
 }
 
@@ -165,9 +200,13 @@ impl Drop for ComGuard {
 
 /// 创建快捷方式。成功返回 `true`。
 fn write_shortcut_to(path: &Path) -> bool {
+    write_shortcut_to_target(path, &desired_exe())
+}
+
+/// 按指定目标写快捷方式；测试里用来构造「指向别处」的场景。
+fn write_shortcut_to_target(path: &Path, exe: &Path) -> bool {
     let _com = ComGuard::new();
 
-    let exe = current_exe();
     let Some(parent) = path.parent() else {
         return false;
     };
@@ -273,10 +312,36 @@ mod tests {
         assert!(shortcut.is_file());
         let target = read_shortcut_target(&shortcut).expect("应能读回目标");
         assert!(
-            same_file(Path::new(&target), &current_exe()),
+            same_text(Path::new(&target), &desired_exe()),
             "目标应指向当前测试进程：{target}"
         );
         assert!(target.to_lowercase().contains(".exe"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scoop_的启动项不被普通副本覆盖() {
+        let dir = std::env::temp_dir()
+            .join("bjmf-autostart-owner")
+            .join(std::process::id().to_string());
+        let _ = std::fs::remove_dir_all(&dir);
+        // 造一个 Scoop 结构的假目标：<root>\apps\<app>\<version>\Fake.exe
+        let fake = dir
+            .join("FakeScoop")
+            .join("apps")
+            .join("autosignbjmf")
+            .join("1.3.1")
+            .join("Fake.exe");
+        std::fs::create_dir_all(fake.parent().unwrap()).unwrap();
+        std::fs::write(&fake, b"stub").unwrap();
+        let shortcut = dir.join("owner.lnk");
+        assert!(write_shortcut_to_target(&shortcut, &fake));
+
+        assert!(
+            has_foreign_scoop_owner(&shortcut),
+            "指向 Scoop 安装的启动项应被识别"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
