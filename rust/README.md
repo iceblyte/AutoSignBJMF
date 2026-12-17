@@ -499,6 +499,14 @@ RUSTFLAGS="-C target-feature=+crt-static" cargo build --release -p bjmf-app --ta
   panic「component window state is missing」导致进程退出
 - 更新包下载超时放宽到 10 分钟，慢网络不再误报失败
 
+### v1.3.2：修复 Scoop 自启读错数据目录
+
+- Scoop 布局下即使安装目录里的 `data` junction 缺失，也固定使用
+  `<scoop>\persist\<app>\data`，不再回退到 `%USERPROFILE%\AutoSignBJMF`
+- 自启快捷方式指向 `current` junction，`scoop update` 后不会失效
+- 非 Scoop 副本（开发版 / 便携版）不再抢走 Scoop 安装的启动项
+- `is_scoop_install` 支持自定义 Scoop 根目录下的版本目录
+
 ### 本地运行
 
 ```bash
